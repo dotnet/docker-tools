@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
 
 namespace Microsoft.DotNet.ImageBuilder.Models.V2;
@@ -14,8 +15,14 @@ public readonly record struct PlatformKey(string Repo, string Image, string Plat
 {
     public override string ToString() => $"{Repo}{KeyPatterns.Separator}{Image}{KeyPatterns.Separator}{Platform}";
 
-    public static bool TryParse(string value, out PlatformKey key)
+    public static bool TryParse([NotNullWhen(true)] string? value, out PlatformKey key)
     {
+        if (value is null)
+        {
+            key = default;
+            return false;
+        }
+
         string[] parts = value.Split(KeyPatterns.Separator);
         if (parts.Length != 3 || !parts.All(KeyPatterns.Part.IsMatch))
         {

@@ -25,15 +25,12 @@ public static class DependencyGraphExtensions
                 PlatformKey platformKey = platformEntry.Key;
                 List<PlatformKey> platformDependencies = dependencies[platformKey];
 
-                foreach ((string reference, string value) in platformEntry.ImagePlatform.DependsOn)
+                foreach ((string reference, PlatformKey dependencyKey) in platformEntry.ImagePlatform.DependsOn)
                 {
-                    if (!PlatformKey.TryParse(value, out PlatformKey dependencyKey))
+                    if (!dependents.TryGetValue(dependencyKey, out List<PlatformKey>? dependentsOfDependency))
                     {
-                        errors.Add($"Platform '{platformKey}' depends on '{value}' for '{reference}', which is not a valid platform key.");
-                    }
-                    else if (!dependents.TryGetValue(dependencyKey, out List<PlatformKey>? dependentsOfDependency))
-                    {
-                        errors.Add($"Platform '{platformKey}' depends on '{value}' for '{reference}', which is not a platform in the manifest.");
+                        errors.Add($"Platform '{platformKey}' depends on '{dependencyKey}' for '{reference}', which is"
+                            + " not a platform in the manifest.");
                     }
                     else if (!platformDependencies.Contains(dependencyKey))
                     {
@@ -53,7 +50,8 @@ public static class DependencyGraphExtensions
             if (errors.Count > 0)
             {
                 string errorList = string.Join(Environment.NewLine, errors);
-                throw new InvalidDataException($"The manifest has {errors.Count} dependency error(s):{Environment.NewLine}{errorList}");
+                throw new InvalidDataException(
+                    $"The manifest has {errors.Count} dependency error(s):{Environment.NewLine}{errorList}");
             }
 
             return new DependencyGraph(dependencies, dependents);

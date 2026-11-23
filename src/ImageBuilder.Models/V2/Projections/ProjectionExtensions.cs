@@ -8,13 +8,13 @@ public static class ProjectionExtensions
     extension(Manifest manifest)
     {
         public IEnumerable<ImageEntry> GetAllImageEntries() =>
-            manifest
-                .GetImageKeys()
-                .Select(key => new ImageEntry(
-                    Key: key,
-                    Registry: manifest.Registry,
-                    Repo: manifest.Repos[key.Repo],
-                    Image: manifest.GetImage(key)));
+            manifest.Repos.SelectMany(repo =>
+                repo.Value.Images.Select(image =>
+                    new ImageEntry(
+                        Key: new ImageKey(repo.Key, image.Key),
+                        Registry: manifest.Registry,
+                        Repo: repo.Value,
+                        Image: image.Value)));
 
         public IEnumerable<PlatformEntry> GetAllPlatformEntries() =>
             manifest

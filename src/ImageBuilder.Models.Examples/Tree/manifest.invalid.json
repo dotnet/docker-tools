@@ -1,0 +1,74 @@
+{
+  "registry": "registry.example.com",
+  "repos": {
+    "base": {
+      "name": "example/base",
+      "images": {
+        "1.0": {
+          "platforms": {
+            "amd64": {
+              "platform": "linux/amd64",
+              "dockerfilePath": "src/base/1.0/Dockerfile",
+              "tags": [ "1.0-amd64" ],
+              "dependsOn": {
+                "registry.example.com/example/sdk:1.0": "sdk__1.0__amd64"
+              }
+            }
+          }
+        }
+      }
+    },
+    "runtime": {
+      "name": "example/runtime",
+      "images": {
+        "1.0": {
+          "platforms": {
+            "amd64": {
+              "platform": "linux/amd64",
+              "dockerfilePath": "src/runtime/1.0/Dockerfile",
+              "tags": [ "1.0-amd64" ],
+              "dependsOn": {
+                "registry.example.com/example/base:1.0": "base__1.0__arm64"
+              }
+            }
+          }
+        }
+      }
+    },
+    "aspnet": {
+      "name": "example/aspnet",
+      "images": {
+        "1.0": {
+          "platforms": {
+            "amd64": {
+              "platform": "linux/amd64",
+              "dockerfilePath": "src/aspnet/1.0/Dockerfile",
+              "tags": [ "1.0-amd64" ],
+              "dependsOn": {
+                "registry.example.com/example/runtime:1.0": "runtime/1.0/amd64"
+              }
+            }
+          }
+        }
+      }
+    },
+    "sdk": {
+      "name": "example/sdk",
+      "images": {
+        "1.0": {
+          "platforms": {
+            "amd64": {
+              "platform": "linux/amd64",
+              "dockerfilePath": "src/sdk/1.0/Dockerfile",
+              "tags": [ "1.0-amd64" ],
+              "dependsOn": {
+                "registry.example.com/example/base:1.0": "base__1.0__amd64",
+                "registry.example.com/example/aspnet:1.0": "aspnet__1.0__amd64"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

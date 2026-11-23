@@ -67,6 +67,8 @@ public sealed record ImagePlatform
     /// Tags that are specific to this platform of the image.
     /// </summary>
     public string[] Tags { get; set; } = [];
+
+    public Dictionary<string, string> DependsOn { get; set; } = [];
 }
 
 public sealed record Readme

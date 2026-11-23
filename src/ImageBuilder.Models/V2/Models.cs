@@ -68,7 +68,7 @@ public sealed record ImagePlatform
     /// </summary>
     public string[] Tags { get; set; } = [];
 
-    public Dictionary<string, string> DependsOn { get; set; } = [];
+    public Dictionary<string, PlatformKey> DependsOn { get; set; } = [];
 }
 
 public sealed record Readme

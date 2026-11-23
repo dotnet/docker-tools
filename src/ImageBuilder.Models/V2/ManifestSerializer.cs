@@ -16,6 +16,7 @@ public static class ManifestSerializer
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         WriteIndented = true,
+        Converters = { new PlatformKeyJsonConverter() },
     };
 
     public static Manifest Load(string filePath)

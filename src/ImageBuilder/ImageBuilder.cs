@@ -145,8 +145,10 @@ public static class ImageBuilder
         if (builder.Configuration["IMAGEBUILDER_PREVIEW"] == "1")
         {
             builder.Services.AddSingleton(Console.Out);
+            builder.Services.AddSingleton<ICommand, GraphCommand>();
             builder.Services.AddSingleton<ICommand, ListCommand>();
             builder.Services.AddSingleton<ICommand, MergeCommand>();
+            builder.Services.AddSingleton<ICommand, TreeCommand>();
         }
 
         return builder.Build();

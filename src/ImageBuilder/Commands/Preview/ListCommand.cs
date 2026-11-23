@@ -19,7 +19,7 @@ public class ListCommand(TextWriter output) : ICommand
 
     public Command GetCliCommand()
     {
-        Command command = new("list", "Lists the tags in a V2 manifest (preview)")
+        Command command = new("list", "Lists the image and platform keys in a V2 manifest (preview)")
         {
             ManifestArgument
         };
@@ -36,19 +36,9 @@ public class ListCommand(TextWriter output) : ICommand
         {
             _output.WriteLine(imageEntry.Key);
 
-            foreach (ImageReference reference in imageEntry.GetSharedReferences())
-            {
-                _output.WriteLine($"- {reference}");
-            }
-
             foreach (PlatformEntry platformEntry in imageEntry.GetPlatformEntries())
             {
-                _output.WriteLine($"- {platformEntry.Key.Platform} ({platformEntry.ImagePlatform.Platform})");
-
-                foreach (ImageReference reference in platformEntry.GetPlatformReferences())
-                {
-                    _output.WriteLine($"  - {reference}");
-                }
+                _output.WriteLine(platformEntry.Key);
             }
         }
     }

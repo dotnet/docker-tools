@@ -13,6 +13,19 @@ public readonly record struct ImageKey(string Repo, string Image)
 public readonly record struct PlatformKey(string Repo, string Image, string Platform)
 {
     public override string ToString() => $"{Repo}{KeyPatterns.Separator}{Image}{KeyPatterns.Separator}{Platform}";
+
+    public static bool TryParse(string value, out PlatformKey key)
+    {
+        string[] parts = value.Split(KeyPatterns.Separator);
+        if (parts.Length != 3 || !parts.All(KeyPatterns.Part.IsMatch))
+        {
+            key = default;
+            return false;
+        }
+
+        key = new PlatformKey(parts[0], parts[1], parts[2]);
+        return true;
+    }
 }
 
 internal static partial class KeyPatterns

@@ -50,16 +50,15 @@ public static class DependencyGraphExtensions
 
             if (errors.Count > 0)
             {
-                string errorList = string.Join(Environment.NewLine, errors);
-                throw new InvalidDataException(
-                    $"The manifest has {errors.Count} dependency error(s):{Environment.NewLine}{errorList}");
+                throw new InvalidDataException($"""
+                    The manifest has {errors.Count} dependency error(s):
+                    {string.Join(Environment.NewLine, errors)}
+                    """);
             }
 
-            Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> readOnlyDependents = new(dependents.Count);
-            foreach ((PlatformKey key, List<PlatformKey> value) in dependents)
-            {
-                readOnlyDependents.Add(key, value);
-            }
+            Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> readOnlyDependents = dependents.ToDictionary(
+                pair => pair.Key,
+                IReadOnlyList<PlatformKey> (pair) => pair.Value);
 
             return new DependencyGraph(
                 Platforms: platforms,
@@ -75,134 +74,61 @@ public static class DependencyGraphExtensions
                 .Where(pair => pair.Value.Count == 0)
                 .Select(pair => pair.Key);
 
-        public IReadOnlyList<IReadOnlyList<PlatformKey>> GetBuildWaves() =>
-            ComputeBuildWaves(graph, included: null);
-
-        public IReadOnlyList<IReadOnlyList<PlatformKey>> GetBuildWaves(
-            IEnumerable<PlatformKey> platformKeys,
-            bool includeDependencies)
+        public List<PlatformKey> GetBuildOrder(IEnumerable<PlatformKey> platformKeys, bool includeDependencies)
         {
-            HashSet<PlatformKey> included = [];
-            HashSet<PlatformKey> missingKeys = [];
+            HashSet<PlatformKey> selected = [.. platformKeys];
+            List<string> errors = [];
 
-            foreach (PlatformKey key in platformKeys)
+            foreach (PlatformKey key in selected)
             {
-                if (graph.Platforms.ContainsKey(key))
+                if (!graph.Platforms.ContainsKey(key))
                 {
-                    included.Add(key);
-                }
-                else
-                {
-                    missingKeys.Add(key);
+                    errors.Add($"Platform '{key}' is not in the manifest.");
                 }
             }
 
-            if (missingKeys.Count > 0)
+            if (errors.Count > 0)
             {
-                string errorList = string.Join(
-                    Environment.NewLine,
-                    missingKeys.Select(key => $"Platform '{key}' is not in the manifest."));
-
+                string errorList = string.Join(Environment.NewLine, errors);
                 throw new ArgumentException(
                     message: $"Invalid platform key(s):{Environment.NewLine}{errorList}",
                     paramName: nameof(platformKeys));
             }
 
-            if (includeDependencies && included.Count > 0)
+            List<PlatformKey> buildOrder = [];
+            HashSet<PlatformKey> visited = [];
+
+            foreach (PlatformKey key in graph.Platforms.Keys)
             {
-                Stack<PlatformKey> pending = new(included);
-                while (pending.Count > 0)
+                if (selected.Contains(key))
                 {
-                    PlatformKey current = pending.Pop();
-                    foreach (PlatformKey dependency in graph.Dependencies[current])
-                    {
-                        if (included.Add(dependency))
-                        {
-                            pending.Push(dependency);
-                        }
-                    }
+                    Visit(key);
                 }
             }
 
-            return ComputeBuildWaves(graph, included);
-        }
-    }
+            return buildOrder;
 
-    private static List<IReadOnlyList<PlatformKey>> ComputeBuildWaves(
-        DependencyGraph graph,
-        HashSet<PlatformKey>? included)
-    {
-        int nodeCount = included?.Count ?? graph.Dependencies.Count;
-        if (nodeCount == 0)
-        {
-            return [];
-        }
-
-        Dictionary<PlatformKey, int> manifestOrder = new(nodeCount);
-        int[] remainingDependencies = new int[nodeCount];
-        List<PlatformKey> currentWave = [];
-
-        int index = 0;
-        foreach ((PlatformKey key, IReadOnlyList<PlatformKey> deps) in graph.Dependencies)
-        {
-            if (included is not null && !included.Contains(key))
+            void Visit(PlatformKey key)
             {
-                continue;
-            }
-
-            int dependencyCount = included is null
-                ? deps.Count
-                : deps.Count(included.Contains);
-
-            manifestOrder.Add(key, index);
-            remainingDependencies[index] = dependencyCount;
-            if (dependencyCount == 0)
-            {
-                currentWave.Add(key);
-            }
-
-            index++;
-        }
-
-        List<IReadOnlyList<PlatformKey>> waves = [];
-        int processedCount = 0;
-
-        while (currentWave.Count > 0)
-        {
-            waves.Add(currentWave);
-            processedCount += currentWave.Count;
-
-            List<PlatformKey> nextWave = [];
-            foreach (PlatformKey builtKey in currentWave)
-            {
-                foreach (PlatformKey dependent in graph.Dependents[builtKey])
+                if (!visited.Add(key))
                 {
-                    if (manifestOrder.TryGetValue(dependent, out int dependentIndex)
-                        && --remainingDependencies[dependentIndex] == 0)
-                    {
-                        nextWave.Add(dependent);
-                    }
+                    return;
+                }
+
+                foreach (PlatformKey dependency in graph.Dependencies[key])
+                {
+                    Visit(dependency);
+                }
+
+                if (includeDependencies || selected.Contains(key))
+                {
+                    buildOrder.Add(key);
                 }
             }
-
-            if (nextWave.Count > 1)
-            {
-                nextWave.Sort((a, b) => manifestOrder[a].CompareTo(manifestOrder[b]));
-            }
-
-            currentWave = nextWave;
         }
-
-        if (processedCount != nodeCount)
-        {
-            throw new InvalidOperationException("Cannot compute build waves because the dependency graph contains a cycle.");
-        }
-
-        return waves;
     }
 
-    private static List<List<PlatformKey>> FindCycles(
-        Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> dependencies)
+    private static List<List<PlatformKey>> FindCycles(Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> dependencies)
     {
         List<List<PlatformKey>> cycles = [];
         HashSet<PlatformKey> finished = [];

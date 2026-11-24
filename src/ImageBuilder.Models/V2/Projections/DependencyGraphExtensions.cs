@@ -10,21 +10,21 @@ public static class DependencyGraphExtensions
         public DependencyGraph CreateDependencyGraph()
         {
             Dictionary<PlatformKey, PlatformEntry> platforms = [];
-            Dictionary<PlatformKey, List<PlatformKey>> dependencies = [];
+            Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> dependencies = [];
             Dictionary<PlatformKey, List<PlatformKey>> dependents = [];
             List<string> errors = [];
 
             foreach (PlatformEntry platformEntry in manifest.GetAllPlatformEntries())
             {
                 platforms.Add(platformEntry.Key, platformEntry);
-                dependencies.Add(platformEntry.Key, []);
                 dependents.Add(platformEntry.Key, []);
             }
 
             foreach (PlatformEntry platformEntry in platforms.Values)
             {
                 PlatformKey platformKey = platformEntry.Key;
-                List<PlatformKey> platformDependencies = dependencies[platformKey];
+                List<PlatformKey> platformDependencies = [];
+                dependencies.Add(platformKey, platformDependencies);
 
                 foreach (PlatformKey dependencyKey in platformEntry.ImagePlatform.DependsOn)
                 {
@@ -55,19 +55,13 @@ public static class DependencyGraphExtensions
                     $"The manifest has {errors.Count} dependency error(s):{Environment.NewLine}{errorList}");
             }
 
-            Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> readOnlyDependencies = new(dependencies.Count);
             Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> readOnlyDependents = new(dependents.Count);
-
-            foreach (PlatformKey key in platforms.Keys)
+            foreach ((PlatformKey key, List<PlatformKey> value) in dependents)
             {
-                readOnlyDependencies.Add(key, dependencies[key].AsReadOnly());
-                readOnlyDependents.Add(key, dependents[key].AsReadOnly());
+                readOnlyDependents.Add(key, value);
             }
 
-            return new DependencyGraph(
-                platforms.AsReadOnly(),
-                readOnlyDependencies.AsReadOnly(),
-                readOnlyDependents.AsReadOnly());
+            return new DependencyGraph(platforms, dependencies, readOnlyDependents);
         }
     }
 
@@ -204,7 +198,8 @@ public static class DependencyGraphExtensions
         return waves;
     }
 
-    private static List<List<PlatformKey>> FindCycles(Dictionary<PlatformKey, List<PlatformKey>> dependencies)
+    private static List<List<PlatformKey>> FindCycles(
+        Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> dependencies)
     {
         List<List<PlatformKey>> cycles = [];
         HashSet<PlatformKey> finished = [];

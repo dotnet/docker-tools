@@ -17,13 +17,27 @@ public static class BuildPlanner
         bool includeDependencies)
     {
         DependencyGraph graph = loadedManifest.Manifest.CreateDependencyGraph();
+        List<string> errors = [];
+        List<PlatformKey> validSelectedKeys = new(selectedKeys.Count);
+        HashSet<PlatformKey> missingKeys = [];
+
+        foreach (PlatformKey key in selectedKeys)
+        {
+            if (graph.Platforms.ContainsKey(key))
+            {
+                validSelectedKeys.Add(key);
+            }
+            else if (missingKeys.Add(key))
+            {
+                errors.Add($"Platform '{key}' is not in the manifest.");
+            }
+        }
 
         IReadOnlyList<IReadOnlyList<PlatformKey>> keyWaves = selectedKeys.Count > 0
-            ? graph.GetBuildWaves(selectedKeys, includeDependencies)
+            ? graph.GetBuildWaves(validSelectedKeys, includeDependencies)
             : graph.GetBuildWaves();
 
         List<BuildWave> waves = new(keyWaves.Count);
-        List<string> errors = [];
 
         foreach (IReadOnlyList<PlatformKey> keyWave in keyWaves)
         {
@@ -47,12 +61,13 @@ public static class BuildPlanner
                     platform.ImagePlatform.Platform,
                     dockerfilePath,
                     buildContextPath,
-                    Array.AsReadOnly(tags));
+                    tags);
 
                 steps.Add(step);
             }
 
-            waves.Add(new BuildWave(steps.AsReadOnly()));
+            BuildWave wave = new(steps);
+            waves.Add(wave);
         }
 
         if (errors.Count > 0)
@@ -64,6 +79,6 @@ public static class BuildPlanner
                 """);
         }
 
-        return new BuildPlan(waves.AsReadOnly());
+        return new BuildPlan(waves);
     }
 }

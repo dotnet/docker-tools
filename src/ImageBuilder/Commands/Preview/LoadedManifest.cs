@@ -7,7 +7,7 @@ using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public sealed record LoadedManifest(Manifest Manifest, string FilePath, string BaseDirectory)
+public sealed record LoadedManifest(Manifest Manifest, string BaseDirectory)
 {
     public static LoadedManifest Load(string manifestPath)
     {
@@ -16,7 +16,7 @@ public sealed record LoadedManifest(Manifest Manifest, string FilePath, string B
             ?? throw new InvalidOperationException($"Could not determine directory for manifest '{fullManifestPath}'.");
 
         Manifest manifest = ManifestSerializer.Load(fullManifestPath);
-        return new LoadedManifest(manifest, fullManifestPath, baseDirectory);
+        return new LoadedManifest(manifest, baseDirectory);
     }
 
     public string ResolvePath(string relativePath) =>

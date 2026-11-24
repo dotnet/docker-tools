@@ -6,11 +6,8 @@ using System.Collections.Generic;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Diagnostics;
-using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
-using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
@@ -68,87 +65,46 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
         CancellationToken cancellationToken)
     {
         LoadedManifest loadedManifest = LoadedManifest.Load(manifestPath);
-        DependencyGraph graph = loadedManifest.Manifest.CreateDependencyGraph();
+        BuildPlan plan = BuildPlanner.CreatePlan(loadedManifest, selectedKeys, includeDependencies);
 
-        IReadOnlyList<IReadOnlyList<PlatformKey>> waves = selectedKeys.Length > 0
-            ? graph.GetBuildWaves(selectedKeys, includeDependencies)
-            : graph.GetBuildWaves();
-
-        IEnumerable<PlatformKey> buildOrder = waves.SelectMany(wave => wave);
-        List<ProcessStartInfo> buildCommands = CreateBuildCommands(buildOrder, graph.Platforms, loadedManifest);
-
-        foreach (ProcessStartInfo startInfo in buildCommands)
+        foreach (BuildWave wave in plan.Waves)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            string arguments = string.Join(' ', startInfo.ArgumentList);
-            if (isDryRun)
+            foreach (BuildStep step in wave.Steps)
             {
-                logger.LogInformation("Dry run: {FileName} {Arguments}", startInfo.FileName, arguments);
-                continue;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            logger.LogInformation("Running: {FileName} {Arguments}", startInfo.FileName, arguments);
-            ProcessExitStatus exitStatus = await Process.RunAsync(startInfo, cancellationToken);
-            if (exitStatus.Canceled)
-            {
-                throw new OperationCanceledException(cancellationToken);
-            }
+                ProcessStartInfo startInfo = CreateBuildProcessStartInfo(step);
+                string arguments = string.Join(' ', startInfo.ArgumentList);
+                if (isDryRun)
+                {
+                    logger.LogInformation("Dry run: {FileName} {Arguments}", startInfo.FileName, arguments);
+                    continue;
+                }
 
-            if (exitStatus.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    $"Command '{startInfo.FileName} {arguments}' failed with exit code {exitStatus.ExitCode}.");
+                logger.LogInformation("Running: {FileName} {Arguments}", startInfo.FileName, arguments);
+                ProcessExitStatus exitStatus = await Process.RunAsync(startInfo, cancellationToken);
+                if (exitStatus.Canceled)
+                {
+                    throw new OperationCanceledException(cancellationToken);
+                }
+
+                if (exitStatus.ExitCode != 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Build for platform '{step.Key}' failed with exit code {exitStatus.ExitCode}: '{startInfo.FileName} {arguments}'.");
+                }
             }
         }
     }
 
-    private static List<ProcessStartInfo> CreateBuildCommands(
-        IEnumerable<PlatformKey> buildOrder,
-        IReadOnlyDictionary<PlatformKey, PlatformEntry> platforms,
-        LoadedManifest loadedManifest)
-    {
-        List<ProcessStartInfo> commands = [];
-        List<string> errors = [];
-
-        foreach (PlatformKey key in buildOrder)
-        {
-            PlatformEntry platform = platforms[key];
-            string dockerfilePath = loadedManifest.ResolvePath(platform.ImagePlatform.DockerfilePath);
-            string? buildContextPath = Path.GetDirectoryName(dockerfilePath);
-            if (!File.Exists(dockerfilePath) || buildContextPath is null)
-            {
-                errors.Add($"Dockerfile for platform '{key}' was not found: '{dockerfilePath}'.");
-                continue;
-            }
-
-            ProcessStartInfo startInfo = CreateBuildProcessStartInfo(platform, dockerfilePath, buildContextPath);
-            commands.Add(startInfo);
-        }
-
-        if (errors.Count > 0)
-        {
-            string errorList = string.Join(Environment.NewLine, errors);
-            throw new InvalidOperationException($"""
-                Failed to prepare build commands:
-                {errorList}
-                """);
-        }
-
-        return commands;
-    }
-
-    private static ProcessStartInfo CreateBuildProcessStartInfo(
-        PlatformEntry platform,
-        string dockerfilePath,
-        string buildContextPath)
+    private static ProcessStartInfo CreateBuildProcessStartInfo(BuildStep step)
     {
         ProcessStartInfo startInfo = new("docker");
         startInfo.ArgumentList.Add("build");
         startInfo.ArgumentList.Add("--platform");
-        startInfo.ArgumentList.Add(platform.ImagePlatform.Platform);
+        startInfo.ArgumentList.Add(step.Platform);
 
-        foreach (ImageReference reference in platform.GetPlatformReferences())
+        foreach (ImageReference reference in step.Tags)
         {
             string tag = reference.ToString();
             startInfo.ArgumentList.Add("-t");
@@ -156,8 +112,8 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
         }
 
         startInfo.ArgumentList.Add("-f");
-        startInfo.ArgumentList.Add(dockerfilePath);
-        startInfo.ArgumentList.Add(buildContextPath);
+        startInfo.ArgumentList.Add(step.DockerfilePath);
+        startInfo.ArgumentList.Add(step.BuildContextPath);
 
         return startInfo;
     }

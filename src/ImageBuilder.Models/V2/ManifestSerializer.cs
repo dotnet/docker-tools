@@ -28,9 +28,8 @@ public static class ManifestSerializer
         List<string> errors = Validate(manifest);
         if (errors.Count > 0)
         {
-            string errorList = string.Join(Environment.NewLine, errors);
             throw new InvalidDataException(
-                $"{filePath} has {errors.Count} error(s):{Environment.NewLine}{errorList}");
+                $"{filePath} has {errors.Count} error(s):{Environment.NewLine}{string.Join(Environment.NewLine, errors)}");
         }
 
         return new ManifestFile(filePath, manifest);

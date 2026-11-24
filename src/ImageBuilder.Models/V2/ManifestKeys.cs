@@ -13,6 +13,8 @@ public readonly record struct ImageKey(string Repo, string Image)
 
 public readonly record struct PlatformKey(string Repo, string Image, string Platform)
 {
+    public const string Format = $"<repo>{KeyPatterns.Separator}<image>{KeyPatterns.Separator}<platform>";
+
     public override string ToString() => $"{Repo}{KeyPatterns.Separator}{Image}{KeyPatterns.Separator}{Platform}";
 
     public static bool TryParse([NotNullWhen(true)] string? value, out PlatformKey key)

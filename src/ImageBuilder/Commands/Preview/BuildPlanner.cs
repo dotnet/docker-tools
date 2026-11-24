@@ -57,11 +57,11 @@ public static class BuildPlanner
 
                 ImageReference[] tags = [.. platform.GetPlatformReferences()];
                 BuildStep step = new(
-                    key,
-                    platform.ImagePlatform.Platform,
-                    dockerfilePath,
-                    buildContextPath,
-                    tags);
+                    Key: key,
+                    Platform: platform.ImagePlatform.Platform,
+                    DockerfilePath: dockerfilePath,
+                    BuildContextPath: buildContextPath,
+                    Tags: tags);
 
                 steps.Add(step);
             }

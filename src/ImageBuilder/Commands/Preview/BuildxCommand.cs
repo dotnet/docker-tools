@@ -35,7 +35,9 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
 
     public Command GetCliCommand()
     {
-        Command command = new("buildx", "Experimental build command for V2 manifests (preview)")
+        Command command = new(
+            name: "buildx",
+            description: "Experimental build command for V2 manifests (preview)")
         {
             ManifestArgument,
             KeyOption,
@@ -50,7 +52,12 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             bool includeDependencies = parseResult.GetValue(IncludeDependenciesOption);
             bool isDryRun = parseResult.GetValue(DryRunOption);
 
-            await ExecuteAsync(manifestPath, selectedKeys, includeDependencies, isDryRun, cancellationToken);
+            await ExecuteAsync(
+                manifestPath,
+                selectedKeys,
+                includeDependencies: includeDependencies,
+                isDryRun: isDryRun,
+                cancellationToken);
         });
 
         return command;

@@ -61,7 +61,10 @@ public static class DependencyGraphExtensions
                 readOnlyDependents.Add(key, value);
             }
 
-            return new DependencyGraph(platforms, dependencies, readOnlyDependents);
+            return new DependencyGraph(
+                Platforms: platforms,
+                Dependencies: dependencies,
+                Dependents: readOnlyDependents);
         }
     }
 
@@ -101,8 +104,8 @@ public static class DependencyGraphExtensions
                     missingKeys.Select(key => $"Platform '{key}' is not in the manifest."));
 
                 throw new ArgumentException(
-                    $"Invalid platform key(s):{Environment.NewLine}{errorList}",
-                    nameof(platformKeys));
+                    message: $"Invalid platform key(s):{Environment.NewLine}{errorList}",
+                    paramName: nameof(platformKeys));
             }
 
             if (includeDependencies && included.Count > 0)

@@ -68,7 +68,10 @@ public sealed record ImagePlatform
     /// </summary>
     public string[] Tags { get; set; } = [];
 
-    public Dictionary<string, PlatformKey> DependsOn { get; set; } = [];
+    /// <summary>
+    /// Platforms in this manifest that must be built before this platform.
+    /// </summary>
+    public PlatformKey[] DependsOn { get; set; } = [];
 }
 
 public sealed record Readme

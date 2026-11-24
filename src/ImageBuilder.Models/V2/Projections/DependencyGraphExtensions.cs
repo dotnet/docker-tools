@@ -25,11 +25,11 @@ public static class DependencyGraphExtensions
                 PlatformKey platformKey = platformEntry.Key;
                 List<PlatformKey> platformDependencies = dependencies[platformKey];
 
-                foreach ((string reference, PlatformKey dependencyKey) in platformEntry.ImagePlatform.DependsOn)
+                foreach (PlatformKey dependencyKey in platformEntry.ImagePlatform.DependsOn)
                 {
                     if (!dependents.TryGetValue(dependencyKey, out List<PlatformKey>? dependentsOfDependency))
                     {
-                        errors.Add($"Platform '{platformKey}' depends on '{dependencyKey}' for '{reference}', which is"
+                        errors.Add($"Platform '{platformKey}' depends on '{dependencyKey}', which is"
                             + " not a platform in the manifest.");
                     }
                     else if (!platformDependencies.Contains(dependencyKey))

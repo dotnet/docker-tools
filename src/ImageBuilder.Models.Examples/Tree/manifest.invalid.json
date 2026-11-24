@@ -10,9 +10,7 @@
               "platform": "linux/amd64",
               "dockerfilePath": "src/base/1.0/Dockerfile",
               "tags": [ "1.0-amd64" ],
-              "dependsOn": {
-                "registry.example.com/example/sdk:1.0": "sdk__1.0__amd64"
-              }
+              "dependsOn": [ "sdk__1.0__amd64" ]
             }
           }
         }
@@ -27,9 +25,7 @@
               "platform": "linux/amd64",
               "dockerfilePath": "src/runtime/1.0/Dockerfile",
               "tags": [ "1.0-amd64" ],
-              "dependsOn": {
-                "registry.example.com/example/base:1.0": "base__1.0__arm64"
-              }
+              "dependsOn": [ "base__1.0__arm64" ]
             }
           }
         }
@@ -44,9 +40,7 @@
               "platform": "linux/amd64",
               "dockerfilePath": "src/aspnet/1.0/Dockerfile",
               "tags": [ "1.0-amd64" ],
-              "dependsOn": {
-                "registry.example.com/example/runtime:1.0": "runtime__1.0__amd64"
-              }
+              "dependsOn": [ "runtime__1.0__amd64" ]
             }
           }
         }
@@ -61,10 +55,7 @@
               "platform": "linux/amd64",
               "dockerfilePath": "src/sdk/1.0/Dockerfile",
               "tags": [ "1.0-amd64" ],
-              "dependsOn": {
-                "registry.example.com/example/base:1.0": "base__1.0__amd64",
-                "registry.example.com/example/aspnet:1.0": "aspnet__1.0__amd64"
-              }
+              "dependsOn": [ "base__1.0__amd64", "aspnet__1.0__amd64" ]
             }
           }
         }

@@ -67,19 +67,15 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
         bool isDryRun,
         CancellationToken cancellationToken)
     {
-        string fullManifestPath = Path.GetFullPath(manifestPath);
-        Manifest manifest = ManifestSerializer.Load(fullManifestPath);
-        string manifestDirectory = Path.GetDirectoryName(fullManifestPath)
-            ?? throw new InvalidOperationException($"Could not determine directory for manifest '{fullManifestPath}'.");
-
-        DependencyGraph graph = manifest.CreateDependencyGraph();
+        LoadedManifest loadedManifest = LoadedManifest.Load(manifestPath);
+        DependencyGraph graph = loadedManifest.Manifest.CreateDependencyGraph();
 
         IReadOnlyList<IReadOnlyList<PlatformKey>> waves = selectedKeys.Length > 0
             ? graph.GetBuildWaves(selectedKeys, includeDependencies)
             : graph.GetBuildWaves();
 
         IEnumerable<PlatformKey> buildOrder = waves.SelectMany(wave => wave);
-        List<ProcessStartInfo> buildCommands = CreateBuildCommands(buildOrder, graph.Platforms, manifestDirectory);
+        List<ProcessStartInfo> buildCommands = CreateBuildCommands(buildOrder, graph.Platforms, loadedManifest);
 
         foreach (ProcessStartInfo startInfo in buildCommands)
         {
@@ -110,7 +106,7 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
     private static List<ProcessStartInfo> CreateBuildCommands(
         IEnumerable<PlatformKey> buildOrder,
         IReadOnlyDictionary<PlatformKey, PlatformEntry> platforms,
-        string manifestDirectory)
+        LoadedManifest loadedManifest)
     {
         List<ProcessStartInfo> commands = [];
         List<string> errors = [];
@@ -118,7 +114,7 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
         foreach (PlatformKey key in buildOrder)
         {
             PlatformEntry platform = platforms[key];
-            string dockerfilePath = Path.GetFullPath(platform.ImagePlatform.DockerfilePath, manifestDirectory);
+            string dockerfilePath = loadedManifest.ResolvePath(platform.ImagePlatform.DockerfilePath);
             string? buildContextPath = Path.GetDirectoryName(dockerfilePath);
             if (!File.Exists(dockerfilePath) || buildContextPath is null)
             {

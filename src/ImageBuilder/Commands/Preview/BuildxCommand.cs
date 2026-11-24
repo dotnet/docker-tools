@@ -19,8 +19,7 @@ public class BuildxCommand(TextWriter output) : ICommand
 
     private static readonly Option<string[]> KeyOption = new("--key")
     {
-        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds all platforms if omitted.",
-        DefaultValueFactory = _ => []
+        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds all platforms if omitted."
     };
 
     private static readonly Option<bool> IncludeDependenciesOption = new("--include-dependencies")

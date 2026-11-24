@@ -66,16 +66,14 @@ public static class DependencyGraphExtensions
                 .Select(pair => pair.Key);
 
         public IReadOnlyList<IReadOnlyList<PlatformKey>> GetBuildWaves() =>
-            ComputeBuildWaves(graph, included: null, allDependenciesIncluded: true);
+            ComputeBuildWaves(graph, included: null);
 
         public IReadOnlyList<IReadOnlyList<PlatformKey>> GetBuildWaves(
             IEnumerable<PlatformKey> platformKeys,
             bool includeDependencies)
         {
-            HashSet<PlatformKey> included = platformKeys.TryGetNonEnumeratedCount(out int count)
-                ? new(count)
-                : [];
-            HashSet<PlatformKey>? missingKeys = null;
+            HashSet<PlatformKey> included = [];
+            HashSet<PlatformKey> missingKeys = [];
 
             foreach (PlatformKey key in platformKeys)
             {
@@ -85,16 +83,16 @@ public static class DependencyGraphExtensions
                 }
                 else
                 {
-                    missingKeys ??= [];
                     missingKeys.Add(key);
                 }
             }
 
-            if (missingKeys is not null)
+            if (missingKeys.Count > 0)
             {
                 string errorList = string.Join(
                     Environment.NewLine,
                     missingKeys.Select(key => $"Platform '{key}' is not in the manifest."));
+
                 throw new ArgumentException(
                     $"Invalid platform key(s):{Environment.NewLine}{errorList}",
                     nameof(platformKeys));
@@ -116,19 +114,13 @@ public static class DependencyGraphExtensions
                 }
             }
 
-            if (included.Count == graph.Dependencies.Count)
-            {
-                return ComputeBuildWaves(graph, included: null, allDependenciesIncluded: true);
-            }
-
-            return ComputeBuildWaves(graph, included, allDependenciesIncluded: includeDependencies);
+            return ComputeBuildWaves(graph, included);
         }
     }
 
     private static List<IReadOnlyList<PlatformKey>> ComputeBuildWaves(
         DependencyGraph graph,
-        HashSet<PlatformKey>? included,
-        bool allDependenciesIncluded)
+        HashSet<PlatformKey>? included)
     {
         int nodeCount = included?.Count ?? graph.Dependencies.Count;
         if (nodeCount == 0)
@@ -148,9 +140,9 @@ public static class DependencyGraphExtensions
                 continue;
             }
 
-            int dependencyCount = allDependenciesIncluded
+            int dependencyCount = included is null
                 ? deps.Count
-                : CountIncluded(deps, included!);
+                : deps.Count(included.Contains);
 
             manifestOrder.Add(key, index);
             remainingDependencies[index] = dependencyCount;
@@ -170,7 +162,7 @@ public static class DependencyGraphExtensions
             waves.Add(currentWave);
             processedCount += currentWave.Count;
 
-            List<PlatformKey>? nextWave = null;
+            List<PlatformKey> nextWave = [];
             foreach (PlatformKey builtKey in currentWave)
             {
                 foreach (PlatformKey dependent in graph.Dependents[builtKey])
@@ -178,15 +170,9 @@ public static class DependencyGraphExtensions
                     if (manifestOrder.TryGetValue(dependent, out int dependentIndex)
                         && --remainingDependencies[dependentIndex] == 0)
                     {
-                        nextWave ??= [];
                         nextWave.Add(dependent);
                     }
                 }
-            }
-
-            if (nextWave is null)
-            {
-                break;
             }
 
             if (nextWave.Count > 1)
@@ -203,20 +189,6 @@ public static class DependencyGraphExtensions
         }
 
         return waves;
-    }
-
-    private static int CountIncluded(List<PlatformKey> keys, HashSet<PlatformKey> included)
-    {
-        int count = 0;
-        foreach (PlatformKey key in keys)
-        {
-            if (included.Contains(key))
-            {
-                count++;
-            }
-        }
-
-        return count;
     }
 
     private static List<List<PlatformKey>> FindCycles(Dictionary<PlatformKey, List<PlatformKey>> dependencies)

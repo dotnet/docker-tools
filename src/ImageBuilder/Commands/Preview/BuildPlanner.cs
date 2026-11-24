@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
@@ -18,7 +19,7 @@ public static class BuildPlanner
     {
         DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
         List<string> errors = [];
-        List<PlatformKey> validSelectedKeys = new(selectedKeys.Count);
+        List<PlatformKey> validSelectedKeys = [];
         HashSet<PlatformKey> missingKeys = [];
 
         foreach (PlatformKey key in selectedKeys)
@@ -37,37 +38,30 @@ public static class BuildPlanner
             ? graph.GetBuildWaves(validSelectedKeys, includeDependencies)
             : graph.GetBuildWaves();
 
-        List<BuildWave> waves = new(keyWaves.Count);
+        IEnumerable<PlatformKey> buildOrder = keyWaves.SelectMany(wave => wave);
+        List<BuildStep> steps = [];
 
-        foreach (IReadOnlyList<PlatformKey> keyWave in keyWaves)
+        foreach (PlatformKey key in buildOrder)
         {
-            List<BuildStep> steps = new(keyWave.Count);
+            PlatformEntry platform = graph.Platforms[key];
+            string dockerfilePath = manifestFile.GetDockerfilePath(platform.ImagePlatform);
+            string? buildContextPath = Path.GetDirectoryName(dockerfilePath);
 
-            foreach (PlatformKey key in keyWave)
+            if (!File.Exists(dockerfilePath) || buildContextPath is null)
             {
-                PlatformEntry platform = graph.Platforms[key];
-                string dockerfilePath = manifestFile.GetDockerfilePath(platform.ImagePlatform);
-                string? buildContextPath = Path.GetDirectoryName(dockerfilePath);
-
-                if (!File.Exists(dockerfilePath) || buildContextPath is null)
-                {
-                    errors.Add($"Dockerfile for platform '{key}' was not found: '{dockerfilePath}'.");
-                    continue;
-                }
-
-                ImageReference[] tags = [.. platform.GetPlatformReferences()];
-                BuildStep step = new(
-                    Key: key,
-                    Platform: platform.ImagePlatform.Platform,
-                    DockerfilePath: dockerfilePath,
-                    BuildContextPath: buildContextPath,
-                    Tags: tags);
-
-                steps.Add(step);
+                errors.Add($"Dockerfile for platform '{key}' was not found: '{dockerfilePath}'.");
+                continue;
             }
 
-            BuildWave wave = new(steps);
-            waves.Add(wave);
+            ImageReference[] tags = [.. platform.GetPlatformReferences()];
+            BuildStep step = new(
+                Key: key,
+                Platform: platform.ImagePlatform.Platform,
+                DockerfilePath: dockerfilePath,
+                BuildContextPath: buildContextPath,
+                Tags: tags);
+
+            steps.Add(step);
         }
 
         if (errors.Count > 0)
@@ -79,6 +73,6 @@ public static class BuildPlanner
                 """);
         }
 
-        return new BuildPlan(waves);
+        return new BuildPlan(steps);
     }
 }

@@ -79,24 +79,18 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             return;
         }
 
-        foreach (BuildWave wave in plan.Waves)
+        foreach (BuildStep step in plan.Steps)
         {
-            foreach (BuildStep step in wave.Steps)
-            {
-                await dockerImageBuilder.BuildAsync(step, cancellationToken);
-            }
+            await dockerImageBuilder.BuildAsync(step, cancellationToken);
         }
     }
 
     private void LogDryRun(BuildPlan plan)
     {
-        foreach (BuildWave wave in plan.Waves)
+        foreach (BuildStep step in plan.Steps)
         {
-            foreach (BuildStep step in wave.Steps)
-            {
-                string command = DockerImageBuilder.FormatCommand(step);
-                logger.LogInformation("Dry run: {Command}", command);
-            }
+            string command = DockerImageBuilder.FormatCommand(step);
+            logger.LogInformation("Dry run: {Command}", command);
         }
     }
 

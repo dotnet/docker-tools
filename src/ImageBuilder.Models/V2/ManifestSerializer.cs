@@ -21,20 +21,19 @@ public static class ManifestSerializer
 
     public static ManifestFile Load(string filePath)
     {
-        string fullPath = Path.GetFullPath(filePath);
-        string json = File.ReadAllText(fullPath);
+        string json = File.ReadAllText(filePath);
         Manifest manifest = JsonSerializer.Deserialize<Manifest>(json, JsonOptions)
-            ?? throw new InvalidDataException($"{fullPath}: the manifest must not be null.");
+            ?? throw new InvalidDataException($"{filePath}: the manifest must not be null.");
 
         List<string> errors = Validate(manifest);
         if (errors.Count > 0)
         {
             string errorList = string.Join(Environment.NewLine, errors);
             throw new InvalidDataException(
-                $"{fullPath} has {errors.Count} error(s):{Environment.NewLine}{errorList}");
+                $"{filePath} has {errors.Count} error(s):{Environment.NewLine}{errorList}");
         }
 
-        return new ManifestFile(fullPath, manifest);
+        return new ManifestFile(filePath, manifest);
     }
 
     public static string Serialize(Manifest manifest) => JsonSerializer.Serialize(manifest, JsonOptions);

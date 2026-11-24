@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.CommandLine;
 using System.IO;
+using System.Linq;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
@@ -53,9 +54,10 @@ public class BuildxCommand(TextWriter output) : ICommand
         Manifest manifest = ManifestSerializer.Load(manifestPath);
         DependencyGraph graph = manifest.CreateDependencyGraph();
 
-        IReadOnlyList<IReadOnlyList<PlatformKey>> waves = rawKeys.Length > 0
-            ? graph.GetBuildWaves(ParseKeys(rawKeys, graph), includeDependencies)
-            : graph.GetBuildWaves();
+        IReadOnlyList<IReadOnlyList<PlatformKey>> waves =
+            rawKeys.Length > 0
+                ? graph.GetBuildWaves(ParseKeys(rawKeys, graph), includeDependencies)
+                : graph.GetBuildWaves();
 
         for (int i = 0; i < waves.Count; i++)
         {
@@ -71,23 +73,16 @@ public class BuildxCommand(TextWriter output) : ICommand
     {
         List<PlatformKey> parsedKeys = new(rawKeys.Length);
         List<string> errors = [];
-        HashSet<string> invalidRawKeys = new(StringComparer.Ordinal);
 
-        foreach (string rawKey in rawKeys)
+        foreach (string rawKey in rawKeys.Distinct(StringComparer.Ordinal))
         {
             if (!PlatformKey.TryParse(rawKey, out PlatformKey key))
             {
-                if (invalidRawKeys.Add(rawKey))
-                {
-                    errors.Add($"'{rawKey}' is not a valid platform key (expected '{PlatformKey.Format}').");
-                }
+                errors.Add($"'{rawKey}' is not a valid platform key (expected '{PlatformKey.Format}').");
             }
             else if (!graph.Dependencies.ContainsKey(key))
             {
-                if (invalidRawKeys.Add(rawKey))
-                {
-                    errors.Add($"Platform '{key}' is not in the manifest.");
-                }
+                errors.Add($"Platform '{key}' is not in the manifest.");
             }
             else
             {
@@ -97,9 +92,10 @@ public class BuildxCommand(TextWriter output) : ICommand
 
         if (errors.Count > 0)
         {
-            string errorList = string.Join(Environment.NewLine, errors);
-            throw new InvalidOperationException(
-                $"Invalid --key value(s):{Environment.NewLine}{errorList}");
+            throw new InvalidOperationException($"""
+                Invalid --key value(s):
+                {string.Join(Environment.NewLine, errors)}
+                """);
         }
 
         return parsedKeys;

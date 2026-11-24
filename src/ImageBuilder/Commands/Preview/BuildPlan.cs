@@ -6,9 +6,7 @@ using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public sealed record BuildPlan(IReadOnlyList<BuildWave> Waves);
-
-public sealed record BuildWave(IReadOnlyList<BuildStep> Steps);
+public sealed record BuildPlan(IReadOnlyList<BuildStep> Steps);
 
 public sealed record BuildStep(
     PlatformKey Key,

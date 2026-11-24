@@ -19,20 +19,22 @@ public static class ManifestSerializer
         Converters = { new PlatformKeyJsonConverter() },
     };
 
-    public static Manifest Load(string filePath)
+    public static ManifestFile Load(string filePath)
     {
-        string json = File.ReadAllText(filePath);
+        string fullPath = Path.GetFullPath(filePath);
+        string json = File.ReadAllText(fullPath);
         Manifest manifest = JsonSerializer.Deserialize<Manifest>(json, JsonOptions)
-            ?? throw new InvalidDataException($"{filePath}: the manifest must not be null.");
+            ?? throw new InvalidDataException($"{fullPath}: the manifest must not be null.");
 
         List<string> errors = Validate(manifest);
         if (errors.Count > 0)
         {
+            string errorList = string.Join(Environment.NewLine, errors);
             throw new InvalidDataException(
-                $"{filePath} has {errors.Count} error(s):{Environment.NewLine}{string.Join(Environment.NewLine, errors)}");
+                $"{fullPath} has {errors.Count} error(s):{Environment.NewLine}{errorList}");
         }
 
-        return manifest;
+        return new ManifestFile(fullPath, manifest);
     }
 
     public static string Serialize(Manifest manifest) => JsonSerializer.Serialize(manifest, JsonOptions);

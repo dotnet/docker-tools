@@ -63,8 +63,8 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
         bool isDryRun,
         CancellationToken cancellationToken)
     {
-        LoadedManifest loadedManifest = LoadedManifest.Load(manifestPath);
-        BuildPlan plan = BuildPlanner.CreatePlan(loadedManifest, selectedKeys, includeDependencies);
+        ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
+        BuildPlan plan = BuildPlanner.CreatePlan(manifestFile, selectedKeys, includeDependencies);
 
         if (isDryRun)
         {

@@ -18,7 +18,7 @@ public sealed class ManifestExamplesTests
     public void Load_Example_Succeeds(string example)
     {
         string manifestPath = Path.Combine(ExamplesDirectory, example, "manifest.json");
-        Manifest manifest = ManifestSerializer.Load(manifestPath);
-        manifest.Repos.ShouldNotBeEmpty();
+        ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
+        manifestFile.Manifest.Repos.ShouldNotBeEmpty();
     }
 }

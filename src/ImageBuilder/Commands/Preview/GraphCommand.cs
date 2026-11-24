@@ -37,8 +37,8 @@ public class GraphCommand(TextWriter output) : ICommand
             string manifestPath = parseResult.GetRequiredValue(ManifestArgument);
             MermaidFlowchartDirection direction = parseResult.GetValue(DirectionOption);
 
-            Manifest manifest = ManifestSerializer.Load(manifestPath);
-            DependencyGraph graph = manifest.CreateDependencyGraph();
+            ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
+            DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
             IEnumerable<PlatformKey> platformKeys = graph.Dependents.Keys;
 
             _output.WriteMermaidFlowchart(platformKeys, platformKey => graph.Dependents[platformKey], direction);

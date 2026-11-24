@@ -29,8 +29,8 @@ public class TreeCommand(TextWriter output) : ICommand
         {
             string manifestPath = parseResult.GetRequiredValue(ManifestArgument);
 
-            Manifest manifest = ManifestSerializer.Load(manifestPath);
-            DependencyGraph graph = manifest.CreateDependencyGraph();
+            ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
+            DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
             IEnumerable<PlatformKey> rootKeys = graph.GetRoots();
 
             _output.WriteTree(rootKeys, platformKey => graph.Dependents[platformKey]);

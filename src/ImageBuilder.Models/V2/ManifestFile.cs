@@ -7,15 +7,13 @@ public sealed record ManifestFile
 {
     public ManifestFile(string filePath, Manifest manifest)
     {
-        FilePath = Path.GetFullPath(filePath);
-        Directory = Path.GetDirectoryName(FilePath)
+        string fullPath = Path.GetFullPath(filePath);
+        Directory = Path.GetDirectoryName(fullPath)
             ?? throw new ArgumentException(
-                message: $"Could not determine directory for manifest '{FilePath}'.",
+                message: $"Could not determine directory for manifest '{fullPath}'.",
                 paramName: nameof(filePath));
         Manifest = manifest;
     }
-
-    public string FilePath { get; }
 
     public string Directory { get; }
 
@@ -23,7 +21,4 @@ public sealed record ManifestFile
 
     public string GetDockerfilePath(ImagePlatform platform) =>
         Path.GetFullPath(path: platform.DockerfilePath, basePath: Directory);
-
-    public string GetReadmePath(Readme readme) =>
-        Path.GetFullPath(path: readme.FilePath, basePath: Directory);
 }

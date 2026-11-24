@@ -5,12 +5,14 @@ using System;
 using System.Collections.Generic;
 using System.CommandLine;
 using System.CommandLine.Parsing;
+using System.IO;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
+using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<BuildxCommand> logger) : ICommand
+public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 {
     private static readonly Argument<string> ManifestArgument = new("Manifest")
     {
@@ -45,14 +47,14 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             DryRunOption
         };
 
-        command.SetAction(async (parseResult, cancellationToken) =>
+        command.SetAction((parseResult, cancellationToken) =>
         {
             string manifestPath = parseResult.GetRequiredValue(ManifestArgument);
             PlatformKey[] selectedKeys = parseResult.GetValue(KeyOption) ?? [];
             bool includeDependencies = parseResult.GetValue(IncludeDependenciesOption);
             bool isDryRun = parseResult.GetValue(DryRunOption);
 
-            await ExecuteAsync(
+            return ExecuteAsync(
                 manifestPath,
                 selectedKeys,
                 includeDependencies: includeDependencies,
@@ -71,59 +73,77 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
         CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
-        BuildPlan plan = BuildPlanner.CreatePlan(manifestFile, selectedKeys, includeDependencies);
+        List<BuildStep> steps = GetBuildSteps(manifestFile, selectedKeys, includeDependencies);
 
-        if (isDryRun)
+        foreach (BuildStep step in steps)
         {
-            LogDryRun(plan);
-            return;
-        }
-
-        foreach (BuildStep step in plan.Steps)
-        {
-            await dockerImageBuilder.BuildAsync(step, cancellationToken);
+            await dockerImageBuilder.BuildAsync(step, isDryRun, cancellationToken);
         }
     }
 
-    private void LogDryRun(BuildPlan plan)
+    private static List<BuildStep> GetBuildSteps(
+        ManifestFile manifestFile,
+        PlatformKey[] selectedKeys,
+        bool includeDependencies)
     {
-        foreach (BuildStep step in plan.Steps)
-        {
-            string command = DockerImageBuilder.FormatCommand(step);
-            logger.LogInformation("Dry run: {Command}", command);
-        }
-    }
+        DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
+        IEnumerable<PlatformKey> platformKeys = selectedKeys.Length > 0 ? selectedKeys : graph.Platforms.Keys;
 
-    private static PlatformKey[] ParseKeyOption(ArgumentResult argumentResult)
-    {
-        List<PlatformKey> parsedKeys = new(argumentResult.Tokens.Count);
-        HashSet<string> seenRawKeys = new(StringComparer.Ordinal);
+        List<PlatformKey> buildOrder = graph.GetBuildOrder(platformKeys, includeDependencies);
+        List<BuildStep> steps = [];
         List<string> errors = [];
 
-        foreach (Token token in argumentResult.Tokens)
+        foreach (PlatformKey key in buildOrder)
         {
-            if (!seenRawKeys.Add(token.Value))
+            PlatformEntry platform = graph.Platforms[key];
+            string dockerfilePath = manifestFile.GetDockerfilePath(platform.ImagePlatform);
+            string? buildContextPath = Path.GetDirectoryName(dockerfilePath);
+
+            if (!File.Exists(dockerfilePath) || buildContextPath is null)
             {
+                errors.Add($"Dockerfile for platform '{key}' was not found: '{dockerfilePath}'.");
                 continue;
             }
 
-            if (PlatformKey.TryParse(token.Value, out PlatformKey key))
-            {
-                parsedKeys.Add(key);
-            }
-            else
-            {
-                errors.Add($"'{token.Value}' is not a valid platform key (expected '{PlatformKey.Format}').");
-            }
+            ImageReference[] tags = [.. platform.GetPlatformReferences()];
+            BuildStep step = new(
+                Key: key,
+                Platform: platform.ImagePlatform.Platform,
+                DockerfilePath: dockerfilePath,
+                BuildContextPath: buildContextPath,
+                Tags: tags);
+
+            steps.Add(step);
         }
 
         if (errors.Count > 0)
         {
-            string errorList = string.Join(Environment.NewLine, errors);
-            argumentResult.AddError(errorList);
-            return [];
+            throw new InvalidOperationException($"""
+                Failed to create build plan:
+                {string.Join(Environment.NewLine, errors)}
+                """);
         }
 
-        return [.. parsedKeys];
+        return steps;
+    }
+
+    private static PlatformKey[] ParseKeyOption(ArgumentResult argumentResult)
+    {
+        List<PlatformKey> keys = [];
+
+        foreach (Token token in argumentResult.Tokens)
+        {
+            if (PlatformKey.TryParse(token.Value, out PlatformKey key))
+            {
+                keys.Add(key);
+            }
+            else
+            {
+                argumentResult.AddError(
+                    $"'{token.Value}' is not a valid platform key (expected '{PlatformKey.Format}').");
+            }
+        }
+
+        return [.. keys];
     }
 }

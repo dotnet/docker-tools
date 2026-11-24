@@ -6,8 +6,6 @@ using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public sealed record BuildPlan(IReadOnlyList<BuildStep> Steps);
-
 public sealed record BuildStep(
     PlatformKey Key,
     string Platform,

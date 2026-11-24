@@ -83,7 +83,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
         {
             foreach (BuildStep step in wave.Steps)
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 await dockerImageBuilder.BuildAsync(step, cancellationToken);
             }
         }

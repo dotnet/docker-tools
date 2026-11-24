@@ -8,8 +8,6 @@ using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public sealed record BuildStepResult(PlatformKey Key, string Command);
-
 public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
 {
     public static string FormatCommand(BuildStep step)
@@ -18,7 +16,7 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         return FormatCommand(startInfo);
     }
 
-    public async Task<BuildStepResult> BuildAsync(BuildStep step, CancellationToken cancellationToken)
+    public async Task BuildAsync(BuildStep step, CancellationToken cancellationToken)
     {
         ProcessStartInfo startInfo = CreateBuildProcessStartInfo(step);
         string command = FormatCommand(startInfo);
@@ -35,8 +33,6 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
             throw new InvalidOperationException(
                 $"Build for platform '{step.Key}' failed with exit code {exitStatus.ExitCode}: '{command}'.");
         }
-
-        return new BuildStepResult(step.Key, command);
     }
 
     private static ProcessStartInfo CreateBuildProcessStartInfo(BuildStep step)

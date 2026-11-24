@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.CommandLine;
+using System.CommandLine.Parsing;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -20,9 +21,10 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
         Description = "Path to the manifest file"
     };
 
-    private static readonly Option<string[]> KeyOption = new("--key")
+    private static readonly Option<PlatformKey[]> KeyOption = new("--key")
     {
-        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds all platforms if omitted."
+        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds all platforms if omitted.",
+        CustomParser = ParseKeyOption
     };
 
     private static readonly Option<bool> IncludeDependenciesOption = new("--include-dependencies")
@@ -48,11 +50,11 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
         command.SetAction(async (parseResult, cancellationToken) =>
         {
             string manifestPath = parseResult.GetRequiredValue(ManifestArgument);
-            string[] rawKeys = parseResult.GetValue(KeyOption) ?? [];
+            PlatformKey[] selectedKeys = parseResult.GetValue(KeyOption) ?? [];
             bool includeDependencies = parseResult.GetValue(IncludeDependenciesOption);
             bool isDryRun = parseResult.GetValue(DryRunOption);
 
-            await ExecuteAsync(manifestPath, rawKeys, includeDependencies, isDryRun, cancellationToken);
+            await ExecuteAsync(manifestPath, selectedKeys, includeDependencies, isDryRun, cancellationToken);
         });
 
         return command;
@@ -60,7 +62,7 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
 
     private async Task ExecuteAsync(
         string manifestPath,
-        string[] rawKeys,
+        PlatformKey[] selectedKeys,
         bool includeDependencies,
         bool isDryRun,
         CancellationToken cancellationToken)
@@ -72,23 +74,12 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
 
         DependencyGraph graph = manifest.CreateDependencyGraph();
 
-        IReadOnlyList<IReadOnlyList<PlatformKey>> waves;
-        if (rawKeys.Length > 0)
-        {
-            List<PlatformKey> selectedKeys = ParseKeys(rawKeys, graph);
-            waves = graph.GetBuildWaves(selectedKeys, includeDependencies);
-        }
-        else
-        {
-            waves = graph.GetBuildWaves();
-        }
-
-        Dictionary<PlatformKey, PlatformEntry> platforms = manifest
-            .GetAllPlatformEntries()
-            .ToDictionary(entry => entry.Key);
+        IReadOnlyList<IReadOnlyList<PlatformKey>> waves = selectedKeys.Length > 0
+            ? graph.GetBuildWaves(selectedKeys, includeDependencies)
+            : graph.GetBuildWaves();
 
         IEnumerable<PlatformKey> buildOrder = waves.SelectMany(wave => wave);
-        List<ProcessStartInfo> buildCommands = CreateBuildCommands(buildOrder, platforms, manifestDirectory);
+        List<ProcessStartInfo> buildCommands = CreateBuildCommands(buildOrder, graph.Platforms, manifestDirectory);
 
         foreach (ProcessStartInfo startInfo in buildCommands)
         {
@@ -118,7 +109,7 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
 
     private static List<ProcessStartInfo> CreateBuildCommands(
         IEnumerable<PlatformKey> buildOrder,
-        Dictionary<PlatformKey, PlatformEntry> platforms,
+        IReadOnlyDictionary<PlatformKey, PlatformEntry> platforms,
         string manifestDirectory)
     {
         List<ProcessStartInfo> commands = [];
@@ -175,35 +166,36 @@ public class BuildxCommand(ILogger<BuildxCommand> logger) : ICommand
         return startInfo;
     }
 
-    private static List<PlatformKey> ParseKeys(string[] rawKeys, DependencyGraph graph)
+    private static PlatformKey[] ParseKeyOption(ArgumentResult argumentResult)
     {
-        List<PlatformKey> parsedKeys = new(rawKeys.Length);
+        List<PlatformKey> parsedKeys = new(argumentResult.Tokens.Count);
+        HashSet<string> seenRawKeys = new(StringComparer.Ordinal);
         List<string> errors = [];
 
-        foreach (string rawKey in rawKeys.Distinct(StringComparer.Ordinal))
+        foreach (Token token in argumentResult.Tokens)
         {
-            if (!PlatformKey.TryParse(rawKey, out PlatformKey key))
+            if (!seenRawKeys.Add(token.Value))
             {
-                errors.Add($"'{rawKey}' is not a valid platform key (expected '{PlatformKey.Format}').");
+                continue;
             }
-            else if (!graph.Dependencies.ContainsKey(key))
+
+            if (PlatformKey.TryParse(token.Value, out PlatformKey key))
             {
-                errors.Add($"Platform '{key}' is not in the manifest.");
+                parsedKeys.Add(key);
             }
             else
             {
-                parsedKeys.Add(key);
+                errors.Add($"'{token.Value}' is not a valid platform key (expected '{PlatformKey.Format}').");
             }
         }
 
         if (errors.Count > 0)
         {
-            throw new InvalidOperationException($"""
-                Invalid --key value(s):
-                {string.Join(Environment.NewLine, errors)}
-                """);
+            string errorList = string.Join(Environment.NewLine, errors);
+            argumentResult.AddError(errorList);
+            return [];
         }
 
-        return parsedKeys;
+        return [.. parsedKeys];
     }
 }

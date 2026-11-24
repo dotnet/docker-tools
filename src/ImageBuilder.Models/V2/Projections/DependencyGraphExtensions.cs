@@ -9,18 +9,19 @@ public static class DependencyGraphExtensions
     {
         public DependencyGraph CreateDependencyGraph()
         {
-            PlatformEntry[] platformEntries = [.. manifest.GetAllPlatformEntries()];
+            Dictionary<PlatformKey, PlatformEntry> platforms = [];
             Dictionary<PlatformKey, List<PlatformKey>> dependencies = [];
             Dictionary<PlatformKey, List<PlatformKey>> dependents = [];
             List<string> errors = [];
 
-            foreach (PlatformEntry platformEntry in platformEntries)
+            foreach (PlatformEntry platformEntry in manifest.GetAllPlatformEntries())
             {
+                platforms.Add(platformEntry.Key, platformEntry);
                 dependencies.Add(platformEntry.Key, []);
                 dependents.Add(platformEntry.Key, []);
             }
 
-            foreach (PlatformEntry platformEntry in platformEntries)
+            foreach (PlatformEntry platformEntry in platforms.Values)
             {
                 PlatformKey platformKey = platformEntry.Key;
                 List<PlatformKey> platformDependencies = dependencies[platformKey];
@@ -54,7 +55,19 @@ public static class DependencyGraphExtensions
                     $"The manifest has {errors.Count} dependency error(s):{Environment.NewLine}{errorList}");
             }
 
-            return new DependencyGraph(dependencies, dependents);
+            Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> readOnlyDependencies = new(dependencies.Count);
+            Dictionary<PlatformKey, IReadOnlyList<PlatformKey>> readOnlyDependents = new(dependents.Count);
+
+            foreach (PlatformKey key in platforms.Keys)
+            {
+                readOnlyDependencies.Add(key, dependencies[key].AsReadOnly());
+                readOnlyDependents.Add(key, dependents[key].AsReadOnly());
+            }
+
+            return new DependencyGraph(
+                platforms.AsReadOnly(),
+                readOnlyDependencies.AsReadOnly(),
+                readOnlyDependents.AsReadOnly());
         }
     }
 
@@ -77,7 +90,7 @@ public static class DependencyGraphExtensions
 
             foreach (PlatformKey key in platformKeys)
             {
-                if (graph.Dependencies.ContainsKey(key))
+                if (graph.Platforms.ContainsKey(key))
                 {
                     included.Add(key);
                 }
@@ -133,7 +146,7 @@ public static class DependencyGraphExtensions
         List<PlatformKey> currentWave = [];
 
         int index = 0;
-        foreach ((PlatformKey key, List<PlatformKey> deps) in graph.Dependencies)
+        foreach ((PlatformKey key, IReadOnlyList<PlatformKey> deps) in graph.Dependencies)
         {
             if (included is not null && !included.Contains(key))
             {

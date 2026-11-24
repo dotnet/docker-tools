@@ -4,5 +4,6 @@
 namespace Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 public sealed record DependencyGraph(
-    Dictionary<PlatformKey, List<PlatformKey>> Dependencies,
-    Dictionary<PlatformKey, List<PlatformKey>> Dependents);
+    IReadOnlyDictionary<PlatformKey, PlatformEntry> Platforms,
+    IReadOnlyDictionary<PlatformKey, IReadOnlyList<PlatformKey>> Dependencies,
+    IReadOnlyDictionary<PlatformKey, IReadOnlyList<PlatformKey>> Dependents);

@@ -30,9 +30,9 @@ public class ListCommand(TextWriter output) : ICommand
 
     private void List(string manifestPath)
     {
-        Manifest manifest = ManifestSerializer.Load(manifestPath);
+        ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
 
-        foreach (ImageEntry imageEntry in manifest.GetAllImageEntries())
+        foreach (ImageEntry imageEntry in manifestFile.Manifest.GetAllImageEntries())
         {
             _output.WriteLine(imageEntry.Key);
 

@@ -12,11 +12,11 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 public static class BuildPlanner
 {
     public static BuildPlan CreatePlan(
-        LoadedManifest loadedManifest,
+        ManifestFile manifestFile,
         IReadOnlyList<PlatformKey> selectedKeys,
         bool includeDependencies)
     {
-        DependencyGraph graph = loadedManifest.Manifest.CreateDependencyGraph();
+        DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
         List<string> errors = [];
         List<PlatformKey> validSelectedKeys = new(selectedKeys.Count);
         HashSet<PlatformKey> missingKeys = [];
@@ -46,7 +46,7 @@ public static class BuildPlanner
             foreach (PlatformKey key in keyWave)
             {
                 PlatformEntry platform = graph.Platforms[key];
-                string dockerfilePath = loadedManifest.ResolvePath(platform.ImagePlatform.DockerfilePath);
+                string dockerfilePath = manifestFile.GetDockerfilePath(platform.ImagePlatform);
                 string? buildContextPath = Path.GetDirectoryName(dockerfilePath);
 
                 if (!File.Exists(dockerfilePath) || buildContextPath is null)

@@ -31,11 +31,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         Description = "Include transitive upstream dependencies of the selected keys"
     };
 
-    private static readonly Option<bool> DryRunOption = new("--dry-run")
-    {
-        Description = "Log the docker build commands without executing them"
-    };
-
     private static readonly Option<bool> PushOption = new("--push")
     {
         Description = "Push built images to a registry"
@@ -65,7 +60,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             ManifestArgument,
             KeyOption,
             IncludeDependenciesOption,
-            DryRunOption,
             PushOption,
             RegistryOverrideOption,
             RepoPrefixOption,
@@ -87,7 +81,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             string manifestPath = parseResult.GetRequiredValue(ManifestArgument);
             PlatformKey[] selectedKeys = parseResult.GetValue(KeyOption) ?? [];
             bool includeDependencies = parseResult.GetValue(IncludeDependenciesOption);
-            bool isDryRun = parseResult.GetValue(DryRunOption);
             bool push = parseResult.GetValue(PushOption);
             string? registryOverride = parseResult.GetValue(RegistryOverrideOption);
             string? repoPrefix = parseResult.GetValue(RepoPrefixOption);
@@ -97,7 +90,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
                 manifestPath: manifestPath,
                 selectedKeys: selectedKeys,
                 includeDependencies: includeDependencies,
-                isDryRun: isDryRun,
                 push: push,
                 registryOverride: registryOverride,
                 repoPrefix: repoPrefix,
@@ -112,7 +104,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         string manifestPath,
         PlatformKey[] selectedKeys,
         bool includeDependencies,
-        bool isDryRun,
         bool push,
         string? registryOverride,
         string? repoPrefix,
@@ -122,7 +113,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
         string? pushRegistry = GetPushRegistry(manifestFile.Manifest, push, registryOverride);
         string effectiveRepoPrefix = repoPrefix ?? string.Empty;
-        string? artifactDetailsPath = isDryRun || string.IsNullOrWhiteSpace(outputPath)
+        string? artifactDetailsPath = string.IsNullOrWhiteSpace(outputPath)
             ? null
             : outputPath;
 
@@ -143,7 +134,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 
         foreach (BuildStep step in steps)
         {
-            await dockerImageBuilder.BuildAsync(step, isDryRun, cancellationToken);
+            await dockerImageBuilder.BuildAsync(step, cancellationToken);
 
             if (pushRegistry is not null)
             {
@@ -160,7 +151,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
                     await dockerImageBuilder.PushAsync(
                         source: source,
                         destination: destination,
-                        isDryRun,
                         cancellationToken);
                 }
 
@@ -172,7 +162,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
                         Repository = pushedRepository
                     };
 
-                    string digest = await DockerImageBuilder.GetDigestAsync(pushedReference, cancellationToken);
+                    string digest = await dockerImageBuilder.GetDigestAsync(pushedReference, cancellationToken);
                     string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
                     string manifestKey = step.Key.ToString();
 
@@ -236,13 +226,20 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         return registry.TrimEnd('/');
     }
 
-    private static async Task<List<PlatformKey>> GetLocalPlatformKeysAsync(
+    private async Task<List<PlatformKey>> GetLocalPlatformKeysAsync(
         DependencyGraph graph,
         CancellationToken cancellationToken)
     {
-        string localPlatform = await DockerImageBuilder.GetPlatformAsync(cancellationToken);
+        // localPlatform is "<os>/<arch>" without a variant, e.g. "linux/amd64", "linux/arm64", or "windows/amd64".
+        // Manifest platforms may include a variant. When localPlatform is "linux/arm64":
+        //   "linux/arm64" -> match, "linux/arm64/v8" -> match, "linux/arm/v7" -> no, "linux/amd64" -> no.
+        string localPlatform = await dockerImageBuilder.GetPlatformAsync(cancellationToken);
+        string variantPrefix = $"{localPlatform}/";
+
         List<PlatformKey> matchingKeys = graph.Platforms
-            .Where(pair => IsLocalPlatform(platform: pair.Value.ImagePlatform.Platform, localPlatform: localPlatform))
+            .Where(pair =>
+                pair.Value.ImagePlatform.Platform.Equals(localPlatform, StringComparison.Ordinal)
+                || pair.Value.ImagePlatform.Platform.StartsWith(variantPrefix, StringComparison.Ordinal))
             .Select(pair => pair.Key)
             .ToList();
 
@@ -254,10 +251,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 
         return matchingKeys;
     }
-
-    private static bool IsLocalPlatform(string platform, string localPlatform) =>
-        platform.Equals(localPlatform, StringComparison.Ordinal)
-        || platform.StartsWith($"{localPlatform}/", StringComparison.Ordinal);
 
     private static List<BuildStep> GetBuildSteps(
         ManifestFile manifestFile,

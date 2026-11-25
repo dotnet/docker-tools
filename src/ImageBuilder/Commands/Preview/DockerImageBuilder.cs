@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
@@ -12,8 +13,18 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
 public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
 {
-    public static async Task<string> GetPlatformAsync(CancellationToken cancellationToken)
+    // On containerd image stores (such as Docker Desktop), BuildKit attaches a provenance attestation
+    // by default, turning single-platform builds into OCI image indexes rather than image manifests.
+    // Setting this env var disables default attestations while being ignored by legacy/Windows builders
+    // (which reject --provenance=false as an unknown flag).
+    private static readonly KeyValuePair<string, string>[] BuildEnvironment =
+    [
+        new(key: "BUILDX_NO_DEFAULT_ATTESTATIONS", value: "1")
+    ];
+
+    public async Task<string> GetPlatformAsync(CancellationToken cancellationToken)
     {
+        // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
         string output = await CaptureAsync(
             ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
             cancellationToken);
@@ -27,32 +38,27 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         return platform;
     }
 
-    public Task BuildAsync(BuildStep step, bool isDryRun, CancellationToken cancellationToken)
+    public Task BuildAsync(BuildStep step, CancellationToken cancellationToken)
     {
-        ProcessStartInfo startInfo = CreateDockerStartInfo(["build", "--platform", step.Platform]);
-        startInfo.Environment["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1";
+        List<string> arguments = ["build", "--platform", step.Platform];
 
         foreach (ImageReference reference in step.Tags)
         {
             string tag = reference.ToString();
-            startInfo.ArgumentList.Add("-t");
-            startInfo.ArgumentList.Add(tag);
+            arguments.Add("-t");
+            arguments.Add(tag);
         }
 
-        startInfo.ArgumentList.Add("-f");
-        startInfo.ArgumentList.Add(step.DockerfilePath);
-        startInfo.ArgumentList.Add(step.BuildContextPath);
+        arguments.Add("-f");
+        arguments.Add(step.DockerfilePath);
+        arguments.Add(step.BuildContextPath);
 
-        string argumentsText = string.Join(' ', startInfo.ArgumentList);
-        string displayCommand = $"BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker {argumentsText}";
-
-        return RunAsync(startInfo, displayCommand, isDryRun, cancellationToken);
+        return RunAsync(arguments, BuildEnvironment, cancellationToken);
     }
 
     public async Task PushAsync(
         ImageReference source,
         ImageReference destination,
-        bool isDryRun,
         CancellationToken cancellationToken)
     {
         string sourceRef = source.ToString();
@@ -60,13 +66,13 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
 
         if (destination != source)
         {
-            await RunDockerAsync(["tag", sourceRef, destinationRef], isDryRun, cancellationToken);
+            await RunAsync(["tag", sourceRef, destinationRef], [], cancellationToken);
         }
 
-        await RunDockerAsync(["push", destinationRef], isDryRun, cancellationToken);
+        await RunAsync(["push", destinationRef], [], cancellationToken);
     }
 
-    public static async Task<string> GetDigestAsync(ImageReference reference, CancellationToken cancellationToken)
+    public async Task<string> GetDigestAsync(ImageReference reference, CancellationToken cancellationToken)
     {
         string imageRef = reference.ToString();
         string output = await CaptureAsync(
@@ -108,19 +114,9 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         return $"{registry}/{repository}@";
     }
 
-    private Task RunDockerAsync(
+    private static ProcessStartInfo CreateDockerStartInfo(
         IEnumerable<string> arguments,
-        bool isDryRun,
-        CancellationToken cancellationToken)
-    {
-        ProcessStartInfo startInfo = CreateDockerStartInfo(arguments);
-        string argumentsText = string.Join(' ', startInfo.ArgumentList);
-        string displayCommand = $"docker {argumentsText}";
-
-        return RunAsync(startInfo, displayCommand, isDryRun, cancellationToken);
-    }
-
-    private static ProcessStartInfo CreateDockerStartInfo(IEnumerable<string> arguments)
+        KeyValuePair<string, string>[] environment)
     {
         ProcessStartInfo startInfo = new("docker");
         foreach (string argument in arguments)
@@ -128,22 +124,32 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
             startInfo.ArgumentList.Add(argument);
         }
 
+        foreach ((string key, string value) in environment)
+        {
+            startInfo.Environment[key] = value;
+        }
+
         return startInfo;
     }
 
     private async Task RunAsync(
-        ProcessStartInfo startInfo,
-        string displayCommand,
-        bool isDryRun,
+        IEnumerable<string> arguments,
+        KeyValuePair<string, string>[] environment,
         CancellationToken cancellationToken)
     {
-        if (isDryRun)
+        ProcessStartInfo startInfo = CreateDockerStartInfo(arguments, environment);
+        string argumentsText = string.Join(' ', startInfo.ArgumentList);
+
+        if (environment.Length > 0)
         {
-            logger.LogInformation("Dry run: {Command}", displayCommand);
-            return;
+            string envText = string.Join(", ", environment.Select(pair => $"{pair.Key}={pair.Value}"));
+            logger.LogInformation("Running: docker {Arguments} (env: {Environment})", argumentsText, envText);
+        }
+        else
+        {
+            logger.LogInformation("Running: docker {Arguments}", argumentsText);
         }
 
-        logger.LogInformation("Running: {Command}", displayCommand);
         ProcessExitStatus exitStatus = await Process.RunAsync(startInfo, cancellationToken);
         if (exitStatus.Canceled)
         {
@@ -153,14 +159,17 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         if (exitStatus.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                $"Command '{displayCommand}' failed with exit code {exitStatus.ExitCode}.");
+                $"Command 'docker {argumentsText}' failed with exit code {exitStatus.ExitCode}.");
         }
     }
 
-    private static async Task<string> CaptureAsync(
+    private async Task<string> CaptureAsync(
         IEnumerable<string> arguments,
         CancellationToken cancellationToken)
     {
+        string argumentsText = string.Join(' ', arguments);
+        logger.LogDebug("Running: docker {Arguments}", argumentsText);
+
         ProcessTextOutput output = await Process.RunAndCaptureTextAsync(
             "docker",
             arguments,
@@ -173,7 +182,6 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
 
         if (output.ExitStatus.ExitCode != 0)
         {
-            string argumentsText = string.Join(' ', arguments);
             throw new InvalidOperationException(
                 $"Command 'docker {argumentsText}' failed with exit code {output.ExitStatus.ExitCode}: {output.StandardError}");
         }

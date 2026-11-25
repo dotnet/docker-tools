@@ -8,6 +8,8 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
 public sealed record BuildStep(
     PlatformKey Key,
+    string? Registry,
+    string Repository,
     string Platform,
     string DockerfilePath,
     string BuildContextPath,

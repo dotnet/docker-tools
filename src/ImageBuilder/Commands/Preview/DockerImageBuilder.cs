@@ -5,13 +5,13 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
+public sealed partial class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
 {
     // On containerd image stores (such as Docker Desktop), BuildKit attaches a provenance attestation
     // by default, turning single-platform builds into OCI image indexes rather than image manifests.
@@ -22,11 +22,17 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         new(key: "BUILDX_NO_DEFAULT_ATTESTATIONS", value: "1")
     ];
 
+    // Expected final stdout line from `docker push <ref>`:
+    //   "1.0-amd64: digest: sha256:161781c1... size: 669"
+    [GeneratedRegex(@": digest: (?<digest>[a-z0-9+._-]+:[0-9a-f]+) size: \d+\s*$", RegexOptions.Multiline)]
+    private static partial Regex PushDigestPattern { get; }
+
     public async Task<string> GetPlatformAsync(CancellationToken cancellationToken)
     {
         // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
         string output = await CaptureAsync(
             ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
+            LogLevel.Debug,
             cancellationToken);
 
         string platform = output.Trim();
@@ -56,7 +62,7 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         return RunAsync(arguments, BuildEnvironment, cancellationToken);
     }
 
-    public async Task PushAsync(
+    public async Task<string> PushAsync(
         ImageReference source,
         ImageReference destination,
         CancellationToken cancellationToken)
@@ -69,49 +75,16 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
             await RunAsync(["tag", sourceRef, destinationRef], [], cancellationToken);
         }
 
-        await RunAsync(["push", destinationRef], [], cancellationToken);
-    }
-
-    public async Task<string> GetDigestAsync(ImageReference reference, CancellationToken cancellationToken)
-    {
-        string imageRef = reference.ToString();
-        string output = await CaptureAsync(
-            ["image", "inspect", "--format", "{{json .RepoDigests}}", imageRef],
-            cancellationToken);
-
-        string[] repoDigests = JsonSerializer.Deserialize<string[]>(output) ?? [];
-        string prefix = GetRepoDigestPrefix(reference);
-
-        foreach (string repoDigest in repoDigests)
+        string output = await CaptureAsync(["push", destinationRef], LogLevel.Information, cancellationToken);
+        MatchCollection matches = PushDigestPattern.Matches(output);
+        if (matches.Count == 0)
         {
-            if (repoDigest.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                return repoDigest[prefix.Length..];
-            }
+            throw new InvalidOperationException(
+                $"Could not parse pushed digest from 'docker push {destinationRef}' output:{Environment.NewLine}{output}");
         }
 
-        throw new InvalidOperationException($"Could not determine digest for '{imageRef}'.");
-    }
-
-    private static string GetRepoDigestPrefix(ImageReference reference)
-    {
-        string? registry = reference.Registry;
-        string repository = reference.Repository;
-
-        if (registry is null
-            || registry.Equals("docker.io", StringComparison.OrdinalIgnoreCase)
-            || registry.Equals("index.docker.io", StringComparison.OrdinalIgnoreCase))
-        {
-            const string libraryPrefix = "library/";
-            if (repository.StartsWith(libraryPrefix, StringComparison.Ordinal))
-            {
-                repository = repository[libraryPrefix.Length..];
-            }
-
-            return $"{repository}@";
-        }
-
-        return $"{registry}/{repository}@";
+        Match lastMatch = matches[^1];
+        return lastMatch.Groups["digest"].Value;
     }
 
     private static ProcessStartInfo CreateDockerStartInfo(
@@ -165,10 +138,11 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
 
     private async Task<string> CaptureAsync(
         IEnumerable<string> arguments,
+        LogLevel logLevel,
         CancellationToken cancellationToken)
     {
         string argumentsText = string.Join(' ', arguments);
-        logger.LogDebug("Running: docker {Arguments}", argumentsText);
+        logger.Log(logLevel, "Running: docker {Arguments}", argumentsText);
 
         ProcessTextOutput output = await Process.RunAndCaptureTextAsync(
             "docker",

@@ -48,7 +48,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 
     private static readonly Option<string?> OutputOption = new("--output")
     {
-        Description = "Path to write the V2 image artifact details JSON file (requires --push)"
+        Description = "Path to write the V2 image artifact details JSON file"
     };
 
     public Command GetCliCommand()
@@ -66,122 +66,144 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             OutputOption
         };
 
-        command.Validators.Add(result =>
-        {
-            string? outputPath = result.GetValue(OutputOption);
-            bool push = result.GetValue(PushOption);
-            if (!string.IsNullOrWhiteSpace(outputPath) && !push)
-            {
-                result.AddError("--output requires --push.");
-            }
-        });
-
         command.SetAction((parseResult, cancellationToken) =>
         {
-            string manifestPath = parseResult.GetRequiredValue(ManifestArgument);
-            PlatformKey[] selectedKeys = parseResult.GetValue(KeyOption) ?? [];
-            bool includeDependencies = parseResult.GetValue(IncludeDependenciesOption);
-            bool push = parseResult.GetValue(PushOption);
-            string? registryOverride = parseResult.GetValue(RegistryOverrideOption);
-            string? repoPrefix = parseResult.GetValue(RepoPrefixOption);
-            string? outputPath = parseResult.GetValue(OutputOption);
+            BuildxOptions options = new(
+                ManifestPath: parseResult.GetRequiredValue(ManifestArgument),
+                SelectedKeys: parseResult.GetValue(KeyOption) ?? [],
+                IncludeDependencies: parseResult.GetValue(IncludeDependenciesOption),
+                Push: parseResult.GetValue(PushOption),
+                RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
+                RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
+                OutputPath: parseResult.GetValue(OutputOption));
 
-            return ExecuteAsync(
-                manifestPath: manifestPath,
-                selectedKeys: selectedKeys,
-                includeDependencies: includeDependencies,
-                push: push,
-                registryOverride: registryOverride,
-                repoPrefix: repoPrefix,
-                outputPath: outputPath,
-                cancellationToken: cancellationToken);
+            return ExecuteAsync(options, cancellationToken);
         });
 
         return command;
     }
 
-    private async Task ExecuteAsync(
-        string manifestPath,
-        PlatformKey[] selectedKeys,
-        bool includeDependencies,
-        bool push,
-        string? registryOverride,
-        string? repoPrefix,
-        string? outputPath,
-        CancellationToken cancellationToken)
+    private async Task ExecuteAsync(BuildxOptions options, CancellationToken cancellationToken)
     {
-        ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
-        string? pushRegistry = GetPushRegistry(manifestFile.Manifest, push, registryOverride);
-        string effectiveRepoPrefix = repoPrefix ?? string.Empty;
-        string? artifactDetailsPath = string.IsNullOrWhiteSpace(outputPath)
-            ? null
-            : outputPath;
-
+        ManifestFile manifestFile = ManifestSerializer.Load(options.ManifestPath);
         DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
 
-        IEnumerable<PlatformKey> targetKeys = selectedKeys.Length > 0
-            ? selectedKeys
+        IEnumerable<PlatformKey> targetKeys = options.SelectedKeys.Length > 0
+            ? options.SelectedKeys
             : await GetLocalPlatformKeysAsync(graph, cancellationToken);
 
-        List<BuildStep> steps = GetBuildSteps(
-            manifestFile,
-            graph,
-            targetKeys,
-            includeDependencies: includeDependencies,
-            push: push);
+        List<PlatformKey> buildOrder = graph.GetBuildOrder(targetKeys, options.IncludeDependencies);
+        List<BuildStep> steps = GetBuildSteps(manifestFile, graph, buildOrder);
 
+        Dictionary<string, ImageManifest> manifests;
+        if (options.Push)
+        {
+            string pushRegistry = GetPushRegistry(manifestFile.Manifest, options.RegistryOverride);
+            EnsurePlatformsHaveTags(steps);
+            await BuildAllAsync(steps, cancellationToken);
+            manifests = await PushAllAsync(
+                steps,
+                pushRegistry: pushRegistry,
+                repoPrefix: options.RepoPrefix,
+                cancellationToken);
+        }
+        else
+        {
+            await BuildAllAsync(steps, cancellationToken);
+            manifests = CreateLocalManifests(steps);
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.OutputPath))
+        {
+            await WriteArtifactDetailsAsync(options.OutputPath, manifests, cancellationToken);
+        }
+    }
+
+    private async Task BuildAllAsync(List<BuildStep> steps, CancellationToken cancellationToken)
+    {
+        foreach (BuildStep step in steps)
+        {
+            await dockerImageBuilder.BuildAsync(step, cancellationToken);
+        }
+    }
+
+    private async Task<Dictionary<string, ImageManifest>> PushAllAsync(
+        List<BuildStep> steps,
+        string pushRegistry,
+        string repoPrefix,
+        CancellationToken cancellationToken)
+    {
         Dictionary<string, ImageManifest> manifests = [];
 
         foreach (BuildStep step in steps)
         {
-            await dockerImageBuilder.BuildAsync(step, cancellationToken);
+            string pushedRepository = $"{repoPrefix}{step.Repository}";
+            string? digest = null;
 
-            if (pushRegistry is not null)
+            foreach (ImageReference source in step.Tags)
             {
-                string pushedRepository = $"{effectiveRepoPrefix}{step.Tags[0].Repository}";
-
-                foreach (ImageReference source in step.Tags)
+                ImageReference destination = source with
                 {
-                    ImageReference destination = source with
-                    {
-                        Registry = pushRegistry,
-                        Repository = pushedRepository
-                    };
+                    Registry = pushRegistry,
+                    Repository = pushedRepository
+                };
 
-                    await dockerImageBuilder.PushAsync(
-                        source: source,
-                        destination: destination,
-                        cancellationToken);
+                string pushedDigest = await dockerImageBuilder.PushAsync(
+                    source: source,
+                    destination: destination,
+                    cancellationToken);
+
+                if (digest is not null && digest != pushedDigest)
+                {
+                    throw new InvalidOperationException(
+                        $"Pushed tags for platform '{step.Key}' produced different digests: '{digest}' and '{pushedDigest}'.");
                 }
 
-                if (artifactDetailsPath is not null)
-                {
-                    ImageReference pushedReference = step.Tags[0] with
-                    {
-                        Registry = pushRegistry,
-                        Repository = pushedRepository
-                    };
-
-                    string digest = await dockerImageBuilder.GetDigestAsync(pushedReference, cancellationToken);
-                    string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
-                    string manifestKey = step.Key.ToString();
-
-                    ImageManifest imageManifest = new()
-                    {
-                        Registry = pushRegistry,
-                        Repository = pushedRepository,
-                        Digest = digest,
-                        Tags = tags
-                    };
-
-                    manifests.Add(manifestKey, imageManifest);
-                }
+                digest = pushedDigest;
             }
+
+            string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
+            string manifestKey = step.Key.ToString();
+
+            ImageManifest imageManifest = new()
+            {
+                Registry = pushRegistry,
+                Repository = pushedRepository,
+                Digest = digest,
+                Tags = tags
+            };
+
+            manifests.Add(manifestKey, imageManifest);
         }
 
-        if (artifactDetailsPath is not null)
+        return manifests;
+    }
+
+    private static Dictionary<string, ImageManifest> CreateLocalManifests(List<BuildStep> steps) =>
+        steps.ToDictionary(
+            step => step.Key.ToString(),
+            step => new ImageManifest
+            {
+                Registry = step.Registry,
+                Repository = step.Repository,
+                Tags = step.Tags.Select(tag => tag.Tag).ToArray()
+            });
+
+    private static void EnsurePlatformsHaveTags(List<BuildStep> steps)
+    {
+        List<string> errors = steps
+            .Where(step => step.Tags.Count == 0)
+            .Select(step =>
+                $"Platform '{step.Key}' has no tags; pushing manifests by digest without a tag is not supported by the Docker CLI.")
+            .ToList();
+
+        if (errors.Count > 0)
         {
-            await WriteArtifactDetailsAsync(artifactDetailsPath, manifests, cancellationToken);
+            string errorList = string.Join(Environment.NewLine, errors);
+            throw new InvalidOperationException($"""
+                Cannot push built images:
+                {errorList}
+                """);
         }
     }
 
@@ -206,13 +228,8 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         await File.WriteAllTextAsync(path: fullOutputPath, contents: json, cancellationToken);
     }
 
-    private static string? GetPushRegistry(Manifest manifest, bool push, string? registryOverride)
+    private static string GetPushRegistry(Manifest manifest, string? registryOverride)
     {
-        if (!push)
-        {
-            return null;
-        }
-
         string? registry = string.IsNullOrWhiteSpace(registryOverride)
             ? manifest.Registry
             : registryOverride;
@@ -255,11 +272,8 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
     private static List<BuildStep> GetBuildSteps(
         ManifestFile manifestFile,
         DependencyGraph graph,
-        IEnumerable<PlatformKey> platformKeys,
-        bool includeDependencies,
-        bool push)
+        List<PlatformKey> buildOrder)
     {
-        List<PlatformKey> buildOrder = graph.GetBuildOrder(platformKeys, includeDependencies);
         List<BuildStep> steps = [];
         List<string> errors = [];
 
@@ -276,14 +290,10 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             }
 
             ImageReference[] tags = [.. platform.GetPlatformReferences()];
-            if (push && tags.Length == 0)
-            {
-                errors.Add($"Platform '{key}' has no tags to push.");
-                continue;
-            }
-
             BuildStep step = new(
                 Key: key,
+                Registry: platform.Registry,
+                Repository: platform.Repo.Name,
                 Platform: platform.ImagePlatform.Platform,
                 DockerfilePath: dockerfilePath,
                 BuildContextPath: buildContextPath,
@@ -294,9 +304,10 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 
         if (errors.Count > 0)
         {
+            string errorList = string.Join(Environment.NewLine, errors);
             throw new InvalidOperationException($"""
                 Failed to create build plan:
-                {string.Join(Environment.NewLine, errors)}
+                {errorList}
                 """);
         }
 
@@ -322,4 +333,13 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 
         return [.. keys];
     }
+
+    private sealed record BuildxOptions(
+        string ManifestPath,
+        PlatformKey[] SelectedKeys,
+        bool IncludeDependencies,
+        bool Push,
+        string? RegistryOverride,
+        string RepoPrefix,
+        string? OutputPath);
 }

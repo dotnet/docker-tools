@@ -138,7 +138,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         foreach (BuildStep step in steps)
         {
             string pushedRepository = $"{repoPrefix}{step.Repository}";
-            string? digest = null;
+            List<string> digests = [];
 
             foreach (ImageReference source in step.Tags)
             {
@@ -153,15 +153,18 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
                     destination: destination,
                     cancellationToken);
 
-                if (digest is not null && digest != pushedDigest)
-                {
-                    throw new InvalidOperationException(
-                        $"Pushed tags for platform '{step.Key}' produced different digests: '{digest}' and '{pushedDigest}'.");
-                }
-
-                digest = pushedDigest;
+                digests.Add(pushedDigest);
             }
 
+            string[] distinctDigests = digests.Distinct(StringComparer.Ordinal).ToArray();
+            if (distinctDigests.Length != 1)
+            {
+                string digestList = string.Join(", ", distinctDigests);
+                throw new InvalidOperationException(
+                    $"Expected exactly one pushed digest for platform '{step.Key}', got {distinctDigests.Length}: [{digestList}].");
+            }
+
+            string digest = distinctDigests[0];
             string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
             string manifestKey = step.Key.ToString();
 

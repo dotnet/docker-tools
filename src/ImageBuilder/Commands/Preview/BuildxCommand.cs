@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
@@ -50,6 +51,11 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         Description = "Prefix to add to repository names when pushing"
     };
 
+    private static readonly Option<string?> OutputOption = new("--output")
+    {
+        Description = "Path to write the V2 image artifact details JSON file (requires --push)"
+    };
+
     public Command GetCliCommand()
     {
         Command command = new(
@@ -62,8 +68,19 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             DryRunOption,
             PushOption,
             RegistryOverrideOption,
-            RepoPrefixOption
+            RepoPrefixOption,
+            OutputOption
         };
+
+        command.Validators.Add(result =>
+        {
+            string? outputPath = result.GetValue(OutputOption);
+            bool push = result.GetValue(PushOption);
+            if (!string.IsNullOrWhiteSpace(outputPath) && !push)
+            {
+                result.AddError("--output requires --push.");
+            }
+        });
 
         command.SetAction((parseResult, cancellationToken) =>
         {
@@ -74,6 +91,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             bool push = parseResult.GetValue(PushOption);
             string? registryOverride = parseResult.GetValue(RegistryOverrideOption);
             string? repoPrefix = parseResult.GetValue(RepoPrefixOption);
+            string? outputPath = parseResult.GetValue(OutputOption);
 
             return ExecuteAsync(
                 manifestPath: manifestPath,
@@ -83,6 +101,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
                 push: push,
                 registryOverride: registryOverride,
                 repoPrefix: repoPrefix,
+                outputPath: outputPath,
                 cancellationToken: cancellationToken);
         });
 
@@ -97,11 +116,13 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         bool push,
         string? registryOverride,
         string? repoPrefix,
+        string? outputPath,
         CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
         string? pushRegistry = GetPushRegistry(manifestFile.Manifest, push, registryOverride);
         string effectiveRepoPrefix = repoPrefix ?? string.Empty;
+        bool writeOutput = !isDryRun && !string.IsNullOrWhiteSpace(outputPath);
 
         DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
 
@@ -116,12 +137,15 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             includeDependencies: includeDependencies,
             push: push);
 
+        Dictionary<string, ImageManifest> manifests = [];
+
         foreach (BuildStep step in steps)
         {
             await dockerImageBuilder.BuildAsync(step, isDryRun, cancellationToken);
 
             if (pushRegistry is not null)
             {
+                ImageReference? pushedReference = null;
                 foreach (ImageReference source in step.Tags)
                 {
                     ImageReference destination = source with
@@ -135,9 +159,54 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
                         destination: destination,
                         isDryRun,
                         cancellationToken);
+
+                    pushedReference ??= destination;
+                }
+
+                if (writeOutput && pushedReference is ImageReference reference)
+                {
+                    string digest = await DockerImageBuilder.GetDigestAsync(reference, cancellationToken);
+                    string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
+                    string manifestKey = step.Key.ToString();
+
+                    ImageManifest imageManifest = new()
+                    {
+                        Registry = pushRegistry,
+                        Repository = reference.Repository,
+                        Digest = digest,
+                        Tags = tags
+                    };
+
+                    manifests.Add(manifestKey, imageManifest);
                 }
             }
         }
+
+        if (writeOutput && outputPath is not null)
+        {
+            await WriteArtifactDetailsAsync(outputPath, manifests, cancellationToken);
+        }
+    }
+
+    private static async Task WriteArtifactDetailsAsync(
+        string outputPath,
+        Dictionary<string, ImageManifest> manifests,
+        CancellationToken cancellationToken)
+    {
+        string fullOutputPath = Path.GetFullPath(outputPath);
+        string? outputDirectory = Path.GetDirectoryName(fullOutputPath);
+        if (outputDirectory is not null)
+        {
+            Directory.CreateDirectory(outputDirectory);
+        }
+
+        ImageArtifactDetails details = new()
+        {
+            Manifests = manifests
+        };
+
+        string json = ImageArtifactDetailsSerializer.Serialize(details);
+        await File.WriteAllTextAsync(path: fullOutputPath, contents: json, cancellationToken);
     }
 
     private static string? GetPushRegistry(Manifest manifest, bool push, string? registryOverride)

@@ -48,6 +48,35 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         await RunAsync(startInfo, displayCommand, isDryRun, cancellationToken);
     }
 
+    public async Task PushAsync(
+        ImageReference source,
+        ImageReference destination,
+        bool isDryRun,
+        CancellationToken cancellationToken)
+    {
+        string sourceRef = source.ToString();
+        string destinationRef = destination.ToString();
+
+        if (destination != source)
+        {
+            await RunDockerAsync(["tag", sourceRef, destinationRef], isDryRun, cancellationToken);
+        }
+
+        await RunDockerAsync(["push", destinationRef], isDryRun, cancellationToken);
+    }
+
+    private Task RunDockerAsync(
+        IEnumerable<string> arguments,
+        bool isDryRun,
+        CancellationToken cancellationToken)
+    {
+        ProcessStartInfo startInfo = CreateDockerStartInfo(arguments);
+        string argumentsText = string.Join(' ', startInfo.ArgumentList);
+        string displayCommand = $"docker {argumentsText}";
+
+        return RunAsync(startInfo, displayCommand, isDryRun, cancellationToken);
+    }
+
     private static ProcessStartInfo CreateDockerStartInfo(IEnumerable<string> arguments)
     {
         ProcessStartInfo startInfo = new("docker");

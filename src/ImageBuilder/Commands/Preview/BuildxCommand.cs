@@ -95,22 +95,37 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         List<PlatformKey> buildOrder = graph.GetBuildOrder(targetKeys, options.IncludeDependencies);
         List<BuildStep> steps = GetBuildSteps(manifestFile, graph, buildOrder);
 
-        Dictionary<string, ImageManifest> manifests;
+        Dictionary<string, ImageManifest> manifests = [];
         if (options.Push)
         {
             string pushRegistry = GetPushRegistry(manifestFile.Manifest, options.RegistryOverride);
             EnsurePlatformsHaveTags(steps);
-            await BuildAllAsync(steps, cancellationToken);
-            manifests = await PushAllAsync(
-                steps,
-                pushRegistry: pushRegistry,
-                repoPrefix: options.RepoPrefix,
-                cancellationToken);
+
+            foreach (BuildStep step in steps)
+            {
+                await dockerImageBuilder.BuildAsync(step, cancellationToken);
+            }
+
+            foreach (BuildStep step in steps)
+            {
+                ImageManifest pushedManifest = await dockerImageBuilder.PushAsync(
+                    step,
+                    pushRegistry: pushRegistry,
+                    repoPrefix: options.RepoPrefix,
+                    cancellationToken);
+
+                string manifestKey = step.Key.ToString();
+                manifests.Add(manifestKey, pushedManifest);
+            }
         }
         else
         {
-            await BuildAllAsync(steps, cancellationToken);
-            manifests = CreateLocalManifests(steps);
+            foreach (BuildStep step in steps)
+            {
+                ImageManifest builtManifest = await dockerImageBuilder.BuildAsync(step, cancellationToken);
+                string manifestKey = step.Key.ToString();
+                manifests.Add(manifestKey, builtManifest);
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(options.OutputPath))
@@ -118,79 +133,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             await WriteArtifactDetailsAsync(options.OutputPath, manifests, cancellationToken);
         }
     }
-
-    private async Task BuildAllAsync(List<BuildStep> steps, CancellationToken cancellationToken)
-    {
-        foreach (BuildStep step in steps)
-        {
-            await dockerImageBuilder.BuildAsync(step, cancellationToken);
-        }
-    }
-
-    private async Task<Dictionary<string, ImageManifest>> PushAllAsync(
-        List<BuildStep> steps,
-        string pushRegistry,
-        string repoPrefix,
-        CancellationToken cancellationToken)
-    {
-        Dictionary<string, ImageManifest> manifests = [];
-
-        foreach (BuildStep step in steps)
-        {
-            string pushedRepository = $"{repoPrefix}{step.Repository}";
-            List<string> digests = [];
-
-            foreach (ImageReference source in step.Tags)
-            {
-                ImageReference destination = source with
-                {
-                    Registry = pushRegistry,
-                    Repository = pushedRepository
-                };
-
-                string pushedDigest = await dockerImageBuilder.PushAsync(
-                    source: source,
-                    destination: destination,
-                    cancellationToken);
-
-                digests.Add(pushedDigest);
-            }
-
-            string[] distinctDigests = digests.Distinct(StringComparer.Ordinal).ToArray();
-            if (distinctDigests.Length != 1)
-            {
-                string digestList = string.Join(", ", distinctDigests);
-                throw new InvalidOperationException(
-                    $"Expected exactly one pushed digest for platform '{step.Key}', got {distinctDigests.Length}: [{digestList}].");
-            }
-
-            string digest = distinctDigests[0];
-            string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
-            string manifestKey = step.Key.ToString();
-
-            ImageManifest imageManifest = new()
-            {
-                Registry = pushRegistry,
-                Repository = pushedRepository,
-                Digest = digest,
-                Tags = tags
-            };
-
-            manifests.Add(manifestKey, imageManifest);
-        }
-
-        return manifests;
-    }
-
-    private static Dictionary<string, ImageManifest> CreateLocalManifests(List<BuildStep> steps) =>
-        steps.ToDictionary(
-            step => step.Key.ToString(),
-            step => new ImageManifest
-            {
-                Registry = step.Registry,
-                Repository = step.Repository,
-                Tags = step.Tags.Select(tag => tag.Tag).ToArray()
-            });
 
     private static void EnsurePlatformsHaveTags(List<BuildStep> steps)
     {
@@ -295,7 +237,6 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             ImageReference[] tags = [.. platform.GetPlatformReferences()];
             BuildStep step = new(
                 Key: key,
-                Registry: platform.Registry,
                 Repository: platform.Repo.Name,
                 Platform: platform.ImagePlatform.Platform,
                 DockerfilePath: dockerfilePath,

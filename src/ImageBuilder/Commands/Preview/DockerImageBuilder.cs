@@ -5,34 +5,29 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
+using Microsoft.DotNet.ImageBuilder.Oras;
+using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public sealed partial class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
+public sealed class DockerImageBuilder(IOrasService orasService, ILogger<DockerImageBuilder> logger)
 {
     // On containerd image stores (such as Docker Desktop), BuildKit attaches a provenance attestation
     // by default, turning single-platform builds into OCI image indexes rather than image manifests.
     // Setting this env var disables default attestations while being ignored by legacy/Windows builders
     // (which reject --provenance=false as an unknown flag).
-    private static readonly KeyValuePair<string, string>[] BuildEnvironment =
-    [
-        new(key: "BUILDX_NO_DEFAULT_ATTESTATIONS", value: "1")
-    ];
-
-    // Expected final stdout line from `docker push <ref>`:
-    //   "1.0-amd64: digest: sha256:161781c1... size: 669"
-    [GeneratedRegex(@": digest: (?<digest>[a-z0-9+._-]+:[0-9a-f]+) size: \d+\s*$", RegexOptions.Multiline)]
-    private static partial Regex PushDigestPattern { get; }
+    private static readonly Dictionary<string, string> BuildEnvironment = new()
+    {
+        ["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1"
+    };
 
     public async Task<string> GetPlatformAsync(CancellationToken cancellationToken)
     {
         // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
         string output = await CaptureAsync(
             ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
-            LogLevel.Debug,
             cancellationToken);
 
         string platform = output.Trim();
@@ -44,7 +39,7 @@ public sealed partial class DockerImageBuilder(ILogger<DockerImageBuilder> logge
         return platform;
     }
 
-    public Task BuildAsync(BuildStep step, CancellationToken cancellationToken)
+    public async Task<ImageManifest> BuildAsync(BuildStep step, CancellationToken cancellationToken)
     {
         List<string> arguments = ["build", "--platform", step.Platform];
 
@@ -59,39 +54,68 @@ public sealed partial class DockerImageBuilder(ILogger<DockerImageBuilder> logge
         arguments.Add(step.DockerfilePath);
         arguments.Add(step.BuildContextPath);
 
-        return RunAsync(arguments, BuildEnvironment, cancellationToken);
+        await RunAsync(arguments, BuildEnvironment, cancellationToken);
+
+        string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
+        return new ImageManifest
+        {
+            Repository = step.Repository,
+            Tags = tags
+        };
     }
 
-    public async Task<string> PushAsync(
-        ImageReference source,
-        ImageReference destination,
+    public async Task<ImageManifest> PushAsync(
+        BuildStep step,
+        string pushRegistry,
+        string repoPrefix,
         CancellationToken cancellationToken)
     {
-        string sourceRef = source.ToString();
-        string destinationRef = destination.ToString();
+        string pushedRepository = $"{repoPrefix}{step.Repository}";
+        List<string> digests = [];
 
-        if (destination != source)
+        foreach (ImageReference source in step.Tags)
         {
-            await RunAsync(["tag", sourceRef, destinationRef], [], cancellationToken);
+            ImageReference destination = source with
+            {
+                Registry = pushRegistry,
+                Repository = pushedRepository
+            };
+
+            string sourceRef = source.ToString();
+            string destinationRef = destination.ToString();
+
+            if (destination != source)
+            {
+                await RunAsync(["tag", sourceRef, destinationRef], [], cancellationToken);
+            }
+
+            await RunAsync(["push", destinationRef], [], cancellationToken);
+
+            Descriptor descriptor = await orasService.GetDescriptorAsync(destinationRef, cancellationToken);
+            digests.Add(descriptor.Digest);
         }
 
-        string output = await CaptureAsync(["push", destinationRef], LogLevel.Information, cancellationToken);
-        MatchCollection matches = PushDigestPattern.Matches(output);
-        if (matches.Count == 0)
+        string[] distinctDigests = digests.Distinct(StringComparer.Ordinal).ToArray();
+        if (distinctDigests.Length != 1)
         {
+            string digestList = string.Join(", ", distinctDigests);
             throw new InvalidOperationException(
-                $"Could not parse pushed digest from 'docker push {destinationRef}' output:{Environment.NewLine}{output}");
+                $"Expected exactly one pushed digest for platform '{step.Key}', got {distinctDigests.Length}: [{digestList}].");
         }
 
-        Match lastMatch = matches[^1];
-        string digest = lastMatch.Groups["digest"].Value;
-        logger.LogInformation("Pushed {Reference} ({Digest})", destinationRef, digest);
-        return digest;
+        string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
+        return new ImageManifest
+        {
+            Registry = pushRegistry,
+            Repository = pushedRepository,
+            Digest = distinctDigests[0],
+            Tags = tags
+        };
     }
 
     private static ProcessStartInfo CreateDockerStartInfo(
         IEnumerable<string> arguments,
-        KeyValuePair<string, string>[] environment)
+        Dictionary<string, string> environment)
     {
         ProcessStartInfo startInfo = new("docker");
         foreach (string argument in arguments)
@@ -109,13 +133,13 @@ public sealed partial class DockerImageBuilder(ILogger<DockerImageBuilder> logge
 
     private async Task RunAsync(
         IEnumerable<string> arguments,
-        KeyValuePair<string, string>[] environment,
+        Dictionary<string, string> environment,
         CancellationToken cancellationToken)
     {
         ProcessStartInfo startInfo = CreateDockerStartInfo(arguments, environment);
         string argumentsText = string.Join(' ', startInfo.ArgumentList);
 
-        if (environment.Length > 0)
+        if (environment.Count > 0)
         {
             string envText = string.Join(", ", environment.Select(pair => $"{pair.Key}={pair.Value}"));
             logger.LogInformation("Running: docker {Arguments} (env: {Environment})", argumentsText, envText);
@@ -140,11 +164,10 @@ public sealed partial class DockerImageBuilder(ILogger<DockerImageBuilder> logge
 
     private async Task<string> CaptureAsync(
         IEnumerable<string> arguments,
-        LogLevel logLevel,
         CancellationToken cancellationToken)
     {
         string argumentsText = string.Join(' ', arguments);
-        logger.Log(logLevel, "Running: docker {Arguments}", argumentsText);
+        logger.LogDebug("Running: docker {Arguments}", argumentsText);
 
         ProcessTextOutput output = await Process.RunAndCaptureTextAsync(
             "docker",

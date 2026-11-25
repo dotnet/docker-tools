@@ -11,6 +11,21 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
 public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
 {
+    public static async Task<string> GetPlatformAsync(CancellationToken cancellationToken)
+    {
+        string output = await CaptureAsync(
+            ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
+            cancellationToken);
+
+        string platform = output.Trim();
+        if (string.IsNullOrEmpty(platform))
+        {
+            throw new InvalidOperationException("Failed to determine local Docker platform.");
+        }
+
+        return platform;
+    }
+
     public async Task BuildAsync(BuildStep step, bool isDryRun, CancellationToken cancellationToken)
     {
         List<string> arguments = ["build", "--platform", step.Platform];
@@ -47,5 +62,29 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
             throw new InvalidOperationException(
                 $"Build for platform '{step.Key}' failed with exit code {exitStatus.ExitCode}: '{command}'.");
         }
+    }
+
+    private static async Task<string> CaptureAsync(
+        IEnumerable<string> arguments,
+        CancellationToken cancellationToken)
+    {
+        ProcessTextOutput output = await Process.RunAndCaptureTextAsync(
+            "docker",
+            arguments,
+            cancellationToken);
+
+        if (output.ExitStatus.Canceled)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        if (output.ExitStatus.ExitCode != 0)
+        {
+            string argumentsText = string.Join(' ', arguments);
+            throw new InvalidOperationException(
+                $"Command 'docker {argumentsText}' failed with exit code {output.ExitStatus.ExitCode}: {output.StandardError}");
+        }
+
+        return output.StandardOutput;
     }
 }

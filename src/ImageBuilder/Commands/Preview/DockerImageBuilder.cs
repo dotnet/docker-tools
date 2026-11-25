@@ -84,7 +84,9 @@ public sealed partial class DockerImageBuilder(ILogger<DockerImageBuilder> logge
         }
 
         Match lastMatch = matches[^1];
-        return lastMatch.Groups["digest"].Value;
+        string digest = lastMatch.Groups["digest"].Value;
+        logger.LogInformation("Pushed {Reference} ({Digest})", destinationRef, digest);
+        return digest;
     }
 
     private static ProcessStartInfo CreateDockerStartInfo(

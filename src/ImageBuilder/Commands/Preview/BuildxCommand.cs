@@ -122,7 +122,9 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
         string? pushRegistry = GetPushRegistry(manifestFile.Manifest, push, registryOverride);
         string effectiveRepoPrefix = repoPrefix ?? string.Empty;
-        bool writeOutput = !isDryRun && !string.IsNullOrWhiteSpace(outputPath);
+        string? artifactDetailsPath = isDryRun || string.IsNullOrWhiteSpace(outputPath)
+            ? null
+            : outputPath;
 
         DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
 
@@ -145,13 +147,14 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 
             if (pushRegistry is not null)
             {
-                ImageReference? pushedReference = null;
+                string pushedRepository = $"{effectiveRepoPrefix}{step.Tags[0].Repository}";
+
                 foreach (ImageReference source in step.Tags)
                 {
                     ImageReference destination = source with
                     {
                         Registry = pushRegistry,
-                        Repository = $"{effectiveRepoPrefix}{source.Repository}"
+                        Repository = pushedRepository
                     };
 
                     await dockerImageBuilder.PushAsync(
@@ -159,20 +162,24 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
                         destination: destination,
                         isDryRun,
                         cancellationToken);
-
-                    pushedReference ??= destination;
                 }
 
-                if (writeOutput && pushedReference is ImageReference reference)
+                if (artifactDetailsPath is not null)
                 {
-                    string digest = await DockerImageBuilder.GetDigestAsync(reference, cancellationToken);
+                    ImageReference pushedReference = step.Tags[0] with
+                    {
+                        Registry = pushRegistry,
+                        Repository = pushedRepository
+                    };
+
+                    string digest = await DockerImageBuilder.GetDigestAsync(pushedReference, cancellationToken);
                     string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
                     string manifestKey = step.Key.ToString();
 
                     ImageManifest imageManifest = new()
                     {
                         Registry = pushRegistry,
-                        Repository = reference.Repository,
+                        Repository = pushedRepository,
                         Digest = digest,
                         Tags = tags
                     };
@@ -182,9 +189,9 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             }
         }
 
-        if (writeOutput && outputPath is not null)
+        if (artifactDetailsPath is not null)
         {
-            await WriteArtifactDetailsAsync(outputPath, manifests, cancellationToken);
+            await WriteArtifactDetailsAsync(artifactDetailsPath, manifests, cancellationToken);
         }
     }
 
@@ -234,15 +241,10 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         CancellationToken cancellationToken)
     {
         string localPlatform = await DockerImageBuilder.GetPlatformAsync(cancellationToken);
-        List<PlatformKey> matchingKeys = [];
-
-        foreach ((PlatformKey key, PlatformEntry entry) in graph.Platforms)
-        {
-            if (IsLocalPlatform(platform: entry.ImagePlatform.Platform, localPlatform: localPlatform))
-            {
-                matchingKeys.Add(key);
-            }
-        }
+        List<PlatformKey> matchingKeys = graph.Platforms
+            .Where(pair => IsLocalPlatform(platform: pair.Value.ImagePlatform.Platform, localPlatform: localPlatform))
+            .Select(pair => pair.Key)
+            .ToList();
 
         if (matchingKeys.Count == 0)
         {

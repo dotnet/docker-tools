@@ -27,7 +27,7 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         return platform;
     }
 
-    public async Task BuildAsync(BuildStep step, bool isDryRun, CancellationToken cancellationToken)
+    public Task BuildAsync(BuildStep step, bool isDryRun, CancellationToken cancellationToken)
     {
         ProcessStartInfo startInfo = CreateDockerStartInfo(["build", "--platform", step.Platform]);
         startInfo.Environment["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1";
@@ -46,7 +46,7 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         string argumentsText = string.Join(' ', startInfo.ArgumentList);
         string displayCommand = $"BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker {argumentsText}";
 
-        await RunAsync(startInfo, displayCommand, isDryRun, cancellationToken);
+        return RunAsync(startInfo, displayCommand, isDryRun, cancellationToken);
     }
 
     public async Task PushAsync(
@@ -74,9 +74,7 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
             cancellationToken);
 
         string[] repoDigests = JsonSerializer.Deserialize<string[]>(output) ?? [];
-        string prefix = reference.Registry is null
-            ? $"{reference.Repository}@"
-            : $"{reference.Registry}/{reference.Repository}@";
+        string prefix = GetRepoDigestPrefix(reference);
 
         foreach (string repoDigest in repoDigests)
         {
@@ -87,6 +85,27 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         }
 
         throw new InvalidOperationException($"Could not determine digest for '{imageRef}'.");
+    }
+
+    private static string GetRepoDigestPrefix(ImageReference reference)
+    {
+        string? registry = reference.Registry;
+        string repository = reference.Repository;
+
+        if (registry is null
+            || registry.Equals("docker.io", StringComparison.OrdinalIgnoreCase)
+            || registry.Equals("index.docker.io", StringComparison.OrdinalIgnoreCase))
+        {
+            const string libraryPrefix = "library/";
+            if (repository.StartsWith(libraryPrefix, StringComparison.Ordinal))
+            {
+                repository = repository[libraryPrefix.Length..];
+            }
+
+            return $"{repository}@";
+        }
+
+        return $"{registry}/{repository}@";
     }
 
     private Task RunDockerAsync(

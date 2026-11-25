@@ -33,6 +33,7 @@ public static class ImageArtifactDetailsSerializer
 
         HashSet<string> manifestDigests = details.Manifests.Values
             .Select(manifest => manifest.Digest)
+            .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
 
         foreach ((string key, ImageIndex index) in details.Indexes)

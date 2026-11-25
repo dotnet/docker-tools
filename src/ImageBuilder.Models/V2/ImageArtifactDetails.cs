@@ -29,9 +29,9 @@ public sealed record ImageArtifactDetails
 public sealed record ImageManifest
 {
     /// <summary>
-    /// OCI registry where the image manifest is stored.
+    /// OCI registry where the image manifest is stored, or null if unqualified.
     /// </summary>
-    public required string Registry { get; set; }
+    public string? Registry { get; set; }
 
     /// <summary>
     /// OCI repository where the image manifest is stored.
@@ -39,9 +39,10 @@ public sealed record ImageManifest
     public required string Repository { get; set; }
 
     /// <summary>
-    /// The digest of the image manifest, in the format "algorithm:hash".
+    /// The digest of the image manifest, in the format "algorithm:hash",
+    /// or null when the image has not been pushed to a registry.
     /// </summary>
-    public required string Digest { get; set; }
+    public string? Digest { get; set; }
 
     /// <summary>
     /// The tags that point to this image manifest.

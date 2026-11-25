@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
@@ -63,6 +64,29 @@ public sealed class DockerImageBuilder(ILogger<DockerImageBuilder> logger)
         }
 
         await RunDockerAsync(["push", destinationRef], isDryRun, cancellationToken);
+    }
+
+    public static async Task<string> GetDigestAsync(ImageReference reference, CancellationToken cancellationToken)
+    {
+        string imageRef = reference.ToString();
+        string output = await CaptureAsync(
+            ["image", "inspect", "--format", "{{json .RepoDigests}}", imageRef],
+            cancellationToken);
+
+        string[] repoDigests = JsonSerializer.Deserialize<string[]>(output) ?? [];
+        string prefix = reference.Registry is null
+            ? $"{reference.Repository}@"
+            : $"{reference.Registry}/{reference.Repository}@";
+
+        foreach (string repoDigest in repoDigests)
+        {
+            if (repoDigest.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return repoDigest[prefix.Length..];
+            }
+        }
+
+        throw new InvalidOperationException($"Could not determine digest for '{imageRef}'.");
     }
 
     private Task RunDockerAsync(

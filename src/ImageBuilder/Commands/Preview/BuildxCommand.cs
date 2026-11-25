@@ -35,6 +35,21 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         Description = "Log the docker build commands without executing them"
     };
 
+    private static readonly Option<bool> PushOption = new("--push")
+    {
+        Description = "Push built images to a registry"
+    };
+
+    private static readonly Option<string?> RegistryOverrideOption = new("--registry-override")
+    {
+        Description = "Registry to push images to instead of the manifest registry"
+    };
+
+    private static readonly Option<string?> RepoPrefixOption = new("--repo-prefix")
+    {
+        Description = "Prefix to add to repository names when pushing"
+    };
+
     public Command GetCliCommand()
     {
         Command command = new(
@@ -44,7 +59,10 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             ManifestArgument,
             KeyOption,
             IncludeDependenciesOption,
-            DryRunOption
+            DryRunOption,
+            PushOption,
+            RegistryOverrideOption,
+            RepoPrefixOption
         };
 
         command.SetAction((parseResult, cancellationToken) =>
@@ -53,13 +71,19 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             PlatformKey[] selectedKeys = parseResult.GetValue(KeyOption) ?? [];
             bool includeDependencies = parseResult.GetValue(IncludeDependenciesOption);
             bool isDryRun = parseResult.GetValue(DryRunOption);
+            bool push = parseResult.GetValue(PushOption);
+            string? registryOverride = parseResult.GetValue(RegistryOverrideOption);
+            string? repoPrefix = parseResult.GetValue(RepoPrefixOption);
 
             return ExecuteAsync(
-                manifestPath,
-                selectedKeys,
+                manifestPath: manifestPath,
+                selectedKeys: selectedKeys,
                 includeDependencies: includeDependencies,
                 isDryRun: isDryRun,
-                cancellationToken);
+                push: push,
+                registryOverride: registryOverride,
+                repoPrefix: repoPrefix,
+                cancellationToken: cancellationToken);
         });
 
         return command;
@@ -70,21 +94,70 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         PlatformKey[] selectedKeys,
         bool includeDependencies,
         bool isDryRun,
+        bool push,
+        string? registryOverride,
+        string? repoPrefix,
         CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
+        string? pushRegistry = GetPushRegistry(manifestFile.Manifest, push, registryOverride);
+        string effectiveRepoPrefix = repoPrefix ?? string.Empty;
+
         DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
 
         IEnumerable<PlatformKey> targetKeys = selectedKeys.Length > 0
             ? selectedKeys
             : await GetLocalPlatformKeysAsync(graph, cancellationToken);
 
-        List<BuildStep> steps = GetBuildSteps(manifestFile, graph, targetKeys, includeDependencies);
+        List<BuildStep> steps = GetBuildSteps(
+            manifestFile,
+            graph,
+            targetKeys,
+            includeDependencies: includeDependencies,
+            push: push);
 
         foreach (BuildStep step in steps)
         {
             await dockerImageBuilder.BuildAsync(step, isDryRun, cancellationToken);
+
+            if (pushRegistry is not null)
+            {
+                foreach (ImageReference source in step.Tags)
+                {
+                    ImageReference destination = source with
+                    {
+                        Registry = pushRegistry,
+                        Repository = $"{effectiveRepoPrefix}{source.Repository}"
+                    };
+
+                    await dockerImageBuilder.PushAsync(
+                        source: source,
+                        destination: destination,
+                        isDryRun,
+                        cancellationToken);
+                }
+            }
         }
+    }
+
+    private static string? GetPushRegistry(Manifest manifest, bool push, string? registryOverride)
+    {
+        if (!push)
+        {
+            return null;
+        }
+
+        string? registry = string.IsNullOrWhiteSpace(registryOverride)
+            ? manifest.Registry
+            : registryOverride;
+
+        if (string.IsNullOrWhiteSpace(registry))
+        {
+            throw new InvalidOperationException(
+                "Cannot push images because neither --registry-override nor the manifest registry is set.");
+        }
+
+        return registry.TrimEnd('/');
     }
 
     private static async Task<List<PlatformKey>> GetLocalPlatformKeysAsync(
@@ -119,7 +192,8 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         ManifestFile manifestFile,
         DependencyGraph graph,
         IEnumerable<PlatformKey> platformKeys,
-        bool includeDependencies)
+        bool includeDependencies,
+        bool push)
     {
         List<PlatformKey> buildOrder = graph.GetBuildOrder(platformKeys, includeDependencies);
         List<BuildStep> steps = [];
@@ -138,6 +212,12 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
             }
 
             ImageReference[] tags = [.. platform.GetPlatformReferences()];
+            if (push && tags.Length == 0)
+            {
+                errors.Add($"Platform '{key}' has no tags to push.");
+                continue;
+            }
+
             BuildStep step = new(
                 Key: key,
                 Platform: platform.ImagePlatform.Platform,

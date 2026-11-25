@@ -21,7 +21,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
 
     private static readonly Option<PlatformKey[]> KeyOption = new("--key")
     {
-        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds all platforms if omitted.",
+        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds locally buildable platforms if omitted.",
         CustomParser = ParseKeyOption
     };
 
@@ -73,7 +73,13 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
-        List<BuildStep> steps = GetBuildSteps(manifestFile, selectedKeys, includeDependencies);
+        DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
+
+        IEnumerable<PlatformKey> targetKeys = selectedKeys.Length > 0
+            ? selectedKeys
+            : await GetLocalPlatformKeysAsync(graph, cancellationToken);
+
+        List<BuildStep> steps = GetBuildSteps(manifestFile, graph, targetKeys, includeDependencies);
 
         foreach (BuildStep step in steps)
         {
@@ -81,14 +87,40 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder) : ICommand
         }
     }
 
+    private static async Task<List<PlatformKey>> GetLocalPlatformKeysAsync(
+        DependencyGraph graph,
+        CancellationToken cancellationToken)
+    {
+        string localPlatform = await DockerImageBuilder.GetPlatformAsync(cancellationToken);
+        List<PlatformKey> matchingKeys = [];
+
+        foreach ((PlatformKey key, PlatformEntry entry) in graph.Platforms)
+        {
+            if (IsLocalPlatform(platform: entry.ImagePlatform.Platform, localPlatform: localPlatform))
+            {
+                matchingKeys.Add(key);
+            }
+        }
+
+        if (matchingKeys.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"No platforms in the manifest match the local Docker platform '{localPlatform}'. Specify --key to select platforms explicitly.");
+        }
+
+        return matchingKeys;
+    }
+
+    private static bool IsLocalPlatform(string platform, string localPlatform) =>
+        platform.Equals(localPlatform, StringComparison.Ordinal)
+        || platform.StartsWith($"{localPlatform}/", StringComparison.Ordinal);
+
     private static List<BuildStep> GetBuildSteps(
         ManifestFile manifestFile,
-        PlatformKey[] selectedKeys,
+        DependencyGraph graph,
+        IEnumerable<PlatformKey> platformKeys,
         bool includeDependencies)
     {
-        DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
-        IEnumerable<PlatformKey> platformKeys = selectedKeys.Length > 0 ? selectedKeys : graph.Platforms.Keys;
-
         List<PlatformKey> buildOrder = graph.GetBuildOrder(platformKeys, includeDependencies);
         List<BuildStep> steps = [];
         List<string> errors = [];

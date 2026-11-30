@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <PublishTrimmed>False</PublishTrimmed>
     <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15</LangVersion>
     <RootNamespace>Microsoft.DotNet.ImageBuilder</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

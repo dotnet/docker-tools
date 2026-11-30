@@ -291,12 +291,17 @@ public class OrasDotNetService(
         RepositoryOptions repositoryOptions = new()
         {
             Reference = parsedRef,
-            Client = authClient
+            Client = authClient,
+            PlainHttp = IsLoopbackRegistry(parsedRef.Registry)
         };
 
         Repository repository = new(repositoryOptions);
         return repository;
     }
+
+    private static bool IsLoopbackRegistry(string registry) =>
+        Uri.TryCreate($"http://{registry}", UriKind.Absolute, out Uri? registryUri)
+        && registryUri.IsLoopback;
 
     private static ResiliencePipeline CreatePushRetryPipeline(ILogger<OrasDotNetService> logger, string artifactKind) =>
         new ResiliencePipelineBuilder()

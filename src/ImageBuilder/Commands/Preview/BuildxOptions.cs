@@ -1,0 +1,98 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
+using System.Collections.Generic;
+using System.CommandLine;
+using System.CommandLine.Parsing;
+using Microsoft.DotNet.ImageBuilder.Models.V2;
+
+namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
+
+public sealed record BuildxOptions(
+    string ManifestPath,
+    PlatformKey[] SelectedKeys,
+    bool IncludeDependencies,
+    bool Push,
+    string? RegistryOverride,
+    string RepoPrefix,
+    string? OutputPath)
+{
+    private static readonly Argument<string> ManifestArgument = new("Manifest")
+    {
+        Description = "Path to the manifest file"
+    };
+
+    public static readonly Option<PlatformKey[]> KeyOption = new("--key")
+    {
+        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds locally buildable platforms if omitted.",
+        CustomParser = ParseKeyOption
+    };
+
+    private static readonly Option<bool> IncludeDependenciesOption = new("--include-dependencies")
+    {
+        Description = "Include transitive upstream dependencies of the selected keys"
+    };
+
+    private static readonly Option<bool> PushOption = new("--push")
+    {
+        Description = "Push built images to a registry"
+    };
+
+    public static readonly Option<string?> RegistryOverrideOption = new("--registry-override")
+    {
+        Description = "Registry to push images to instead of the manifest registry"
+    };
+
+    private static readonly Option<string?> RepoPrefixOption = new("--repo-prefix")
+    {
+        Description = "Prefix to add to repository names when pushing"
+    };
+
+    private static readonly Option<string?> OutputOption = new("--output")
+    {
+        Description = "Path to write the V2 image artifact details JSON file"
+    };
+
+    public static IEnumerable<Argument> GetCliArguments() =>
+        [ManifestArgument];
+
+    public static IEnumerable<Option> GetCliOptions() =>
+        [
+            KeyOption,
+            IncludeDependenciesOption,
+            PushOption,
+            RegistryOverrideOption,
+            RepoPrefixOption,
+            OutputOption
+        ];
+
+    public static BuildxOptions Parse(ParseResult parseResult) =>
+        new(
+            ManifestPath: parseResult.GetRequiredValue(ManifestArgument),
+            SelectedKeys: parseResult.GetValue(KeyOption) ?? [],
+            IncludeDependencies: parseResult.GetValue(IncludeDependenciesOption),
+            Push: parseResult.GetValue(PushOption),
+            RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
+            RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
+            OutputPath: parseResult.GetValue(OutputOption));
+
+    private static PlatformKey[] ParseKeyOption(ArgumentResult argumentResult)
+    {
+        List<PlatformKey> keys = [];
+
+        foreach (Token token in argumentResult.Tokens)
+        {
+            if (PlatformKey.TryParse(token.Value, out PlatformKey key))
+            {
+                keys.Add(key);
+            }
+            else
+            {
+                argumentResult.AddError(
+                    $"'{token.Value}' is not a valid platform key (expected '{PlatformKey.Format}').");
+            }
+        }
+
+        return [.. keys];
+    }
+}

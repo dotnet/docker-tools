@@ -145,6 +145,7 @@ public static class ImageBuilder
         if (builder.Configuration["IMAGEBUILDER_PREVIEW"] == "1")
         {
             builder.Services.AddSingleton(Console.Out);
+            builder.Services.AddSingleton<ProcessRunner>();
             builder.Services.AddSingleton<DockerImageBuilder>();
             builder.Services.AddSingleton<ICommand, BuildxCommand>();
             builder.Services.AddSingleton<ICommand, GraphCommand>();

@@ -12,7 +12,15 @@ using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public sealed class DockerImageBuilder(IOrasService orasService, ILogger<DockerImageBuilder> logger)
+public sealed record DockerPlatformUnavailable;
+
+public sealed record DigestMismatch(PlatformKey Key, IReadOnlyList<string> Digests);
+
+public readonly union GetPlatformError(ProcessError, DockerPlatformUnavailable);
+
+public readonly union PushError(ProcessError, DigestMismatch);
+
+public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner processRunner)
 {
     // On containerd image stores (such as Docker Desktop), BuildKit attaches a provenance attestation
     // by default, turning single-platform builds into OCI image indexes rather than image manifests.
@@ -23,25 +31,27 @@ public sealed class DockerImageBuilder(IOrasService orasService, ILogger<DockerI
         ["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1"
     };
 
-    public async Task<string> GetPlatformAsync(CancellationToken cancellationToken)
-    {
+    public Task<Result<string, GetPlatformError>> GetPlatformAsync(CancellationToken cancellationToken) =>
         // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
-        string output = await CaptureAsync(
-            ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
-            cancellationToken);
+        RunDockerAsync(
+                arguments: ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
+                environment: [],
+                cancellationToken,
+                LogLevel.Debug)
+            .MapError(error => (GetPlatformError)error)
+            .Bind(ParsePlatform);
 
-        string platform = output.Trim();
-        if (string.IsNullOrEmpty(platform))
-        {
-            throw new InvalidOperationException("Failed to determine local Docker platform.");
-        }
-
-        return platform;
+    private static Result<string, GetPlatformError> ParsePlatform(ProcessTextOutput output)
+    {
+        string platform = output.StandardOutput.Trim();
+        return string.IsNullOrEmpty(platform)
+            ? (GetPlatformError)new DockerPlatformUnavailable()
+            : platform;
     }
 
-    public async Task<ImageManifest> BuildAsync(BuildStep step, CancellationToken cancellationToken)
+    public Task<Result<ImageManifest, ProcessError>> BuildAsync(BuildStep step, CancellationToken cancellationToken)
     {
-        List<string> arguments = ["build", "--platform", step.Platform];
+        List<string> arguments = ["build", "--platform", step.Platform, "--progress=plain"];
 
         foreach (ImageReference reference in step.Tags)
         {
@@ -54,137 +64,89 @@ public sealed class DockerImageBuilder(IOrasService orasService, ILogger<DockerI
         arguments.Add(step.DockerfilePath);
         arguments.Add(step.BuildContextPath);
 
-        await RunAsync(arguments, BuildEnvironment, cancellationToken);
-
-        string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
-        return new ImageManifest
-        {
-            Repository = step.Repository,
-            Tags = tags
-        };
+        return RunDockerAsync(arguments, BuildEnvironment, cancellationToken)
+            .Map(_ => new ImageManifest
+            {
+                Repository = step.Repository,
+                Tags = step.Tags.Select(tag => tag.Tag).ToArray()
+            });
     }
 
-    public async Task<ImageManifest> PushAsync(
+    public Task<Result<ImageManifest, PushError>> PushAsync(
         BuildStep step,
         string pushRegistry,
         string repoPrefix,
         CancellationToken cancellationToken)
     {
         string pushedRepository = $"{repoPrefix}{step.Repository}";
-        List<string> digests = [];
 
-        foreach (ImageReference source in step.Tags)
-        {
-            ImageReference destination = source with
+        return step.Tags
+            .TraverseAsync(source => PushTagAsync(source, pushRegistry, pushedRepository, cancellationToken))
+            .MapError(error => (PushError)error)
+            .Bind(digests => ResolveSingleDigest(step.Key, digests))
+            .Map(digest => new ImageManifest
             {
                 Registry = pushRegistry,
-                Repository = pushedRepository
-            };
+                Repository = pushedRepository,
+                Digest = digest,
+                Tags = step.Tags.Select(tag => tag.Tag).ToArray()
+            });
+    }
 
-            string sourceRef = source.ToString();
-            string destinationRef = destination.ToString();
-
-            if (destination != source)
-            {
-                await RunAsync(["tag", sourceRef, destinationRef], [], cancellationToken);
-            }
-
-            await RunAsync(["push", destinationRef], [], cancellationToken);
-
-            Descriptor descriptor = await orasService.GetDescriptorAsync(destinationRef, cancellationToken);
-            digests.Add(descriptor.Digest);
-        }
-
-        string[] distinctDigests = digests.Distinct(StringComparer.Ordinal).ToArray();
-        if (distinctDigests.Length != 1)
-        {
-            string digestList = string.Join(", ", distinctDigests);
-            throw new InvalidOperationException(
-                $"Expected exactly one pushed digest for platform '{step.Key}', got {distinctDigests.Length}: [{digestList}].");
-        }
-
-        string[] tags = step.Tags.Select(tag => tag.Tag).ToArray();
-        return new ImageManifest
+    private async Task<Result<string, ProcessError>> PushTagAsync(
+        ImageReference source,
+        string pushRegistry,
+        string pushedRepository,
+        CancellationToken cancellationToken)
+    {
+        ImageReference destination = source with
         {
             Registry = pushRegistry,
-            Repository = pushedRepository,
-            Digest = distinctDigests[0],
-            Tags = tags
+            Repository = pushedRepository
         };
-    }
 
-    private static ProcessStartInfo CreateDockerStartInfo(
-        IEnumerable<string> arguments,
-        Dictionary<string, string> environment)
-    {
-        ProcessStartInfo startInfo = new("docker");
-        foreach (string argument in arguments)
+        string sourceRef = source.ToString();
+        string destinationRef = destination.ToString();
+
+        if (destination != source)
         {
-            startInfo.ArgumentList.Add(argument);
+            Result<ProcessTextOutput, ProcessError> tagResult = await RunDockerAsync(
+                arguments: ["tag", sourceRef, destinationRef],
+                environment: [],
+                cancellationToken);
+
+            if (tagResult is ProcessError tagError)
+            {
+                return tagError;
+            }
         }
 
-        foreach ((string key, string value) in environment)
-        {
-            startInfo.Environment[key] = value;
-        }
-
-        return startInfo;
-    }
-
-    private async Task RunAsync(
-        IEnumerable<string> arguments,
-        Dictionary<string, string> environment,
-        CancellationToken cancellationToken)
-    {
-        ProcessStartInfo startInfo = CreateDockerStartInfo(arguments, environment);
-        string argumentsText = string.Join(' ', startInfo.ArgumentList);
-
-        if (environment.Count > 0)
-        {
-            string envText = string.Join(", ", environment.Select(pair => $"{pair.Key}={pair.Value}"));
-            logger.LogInformation("Running: docker {Arguments} (env: {Environment})", argumentsText, envText);
-        }
-        else
-        {
-            logger.LogInformation("Running: docker {Arguments}", argumentsText);
-        }
-
-        ProcessExitStatus exitStatus = await Process.RunAsync(startInfo, cancellationToken);
-        if (exitStatus.Canceled)
-        {
-            throw new OperationCanceledException(cancellationToken);
-        }
-
-        if (exitStatus.ExitCode != 0)
-        {
-            throw new InvalidOperationException(
-                $"Command 'docker {argumentsText}' failed with exit code {exitStatus.ExitCode}.");
-        }
-    }
-
-    private async Task<string> CaptureAsync(
-        IEnumerable<string> arguments,
-        CancellationToken cancellationToken)
-    {
-        string argumentsText = string.Join(' ', arguments);
-        logger.LogDebug("Running: docker {Arguments}", argumentsText);
-
-        ProcessTextOutput output = await Process.RunAndCaptureTextAsync(
-            "docker",
-            arguments,
+        Result<ProcessTextOutput, ProcessError> pushResult = await RunDockerAsync(
+            arguments: ["push", destinationRef],
+            environment: [],
             cancellationToken);
 
-        if (output.ExitStatus.Canceled)
+        if (pushResult is ProcessError pushError)
         {
-            throw new OperationCanceledException(cancellationToken);
+            return pushError;
         }
 
-        if (output.ExitStatus.ExitCode != 0)
-        {
-            throw new InvalidOperationException(
-                $"Command 'docker {argumentsText}' failed with exit code {output.ExitStatus.ExitCode}: {output.StandardError}");
-        }
-
-        return output.StandardOutput;
+        Descriptor descriptor = await orasService.GetDescriptorAsync(destinationRef, cancellationToken);
+        return descriptor.Digest;
     }
+
+    private static Result<string, PushError> ResolveSingleDigest(PlatformKey key, IReadOnlyList<string> digests)
+    {
+        string[] distinctDigests = digests.Distinct(StringComparer.Ordinal).ToArray();
+        return distinctDigests.Length == 1
+            ? distinctDigests[0]
+            : (PushError)new DigestMismatch(key, distinctDigests);
+    }
+
+    private Task<Result<ProcessTextOutput, ProcessError>> RunDockerAsync(
+        IEnumerable<string> arguments,
+        Dictionary<string, string> environment,
+        CancellationToken cancellationToken,
+        LogLevel outputLogLevel = LogLevel.Information) =>
+        processRunner.RunAsync("docker", arguments, environment, cancellationToken, outputLogLevel);
 }

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup Label="Project Settings">
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>15</LangVersion>
+    <RootNamespace>Microsoft.DotNet.DockerTools.Common</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Explicit Nullable setting required for Docker builds from src/ context (won't see root Directory.Build.props).
+         Tracking issue for fixing context directory: https://github.com/dotnet/docker-tools/issues/1592 -->
+    <Nullable>enable</Nullable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Packaging Settings">
+    <IsPackable>true</IsPackable>
+    <Description>Shared utilities used by Microsoft.DotNet.ImageBuilder and Microsoft.DotNet.GitAutomation.</Description>
+  </PropertyGroup>
+
+</Project>

@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Commands;
 using Microsoft.DotNet.ImageBuilder.Commands.Preview;
 using Microsoft.DotNet.ImageBuilder.Commands.Signing;
@@ -145,7 +146,7 @@ public static class ImageBuilder
         if (builder.Configuration["IMAGEBUILDER_PREVIEW"] == "1")
         {
             builder.Services.AddSingleton(Console.Out);
-            builder.Services.AddSingleton<ProcessRunner>();
+            builder.Services.AddSingleton<IProcessRunner, ProcessRunner>();
             builder.Services.AddSingleton<DockerImageBuilder>();
             builder.Services.AddSingleton<ICommand, BuildxCommand>();
             builder.Services.AddSingleton<ICommand, GraphCommand>();

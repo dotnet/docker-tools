@@ -6,21 +6,29 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Oras;
 using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
+public sealed record DockerCommandFailure(string Arguments, ProcessTextOutput Output);
+
 public sealed record DockerPlatformUnavailable;
 
 public sealed record DigestMismatch(PlatformKey Key, IReadOnlyList<string> Digests);
 
-public readonly union GetPlatformError(ProcessError, DockerPlatformUnavailable);
+public readonly union DockerCommandError(ProcessFailedToStart, DockerCommandFailure);
 
-public readonly union PushError(ProcessError, DigestMismatch);
+public readonly union GetPlatformError(ProcessFailedToStart, DockerCommandFailure, DockerPlatformUnavailable);
 
-public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner processRunner)
+public readonly union PushError(ProcessFailedToStart, DockerCommandFailure, DigestMismatch);
+
+public sealed class DockerImageBuilder(
+    IOrasService orasService,
+    IProcessRunner processRunner,
+    ILogger<DockerImageBuilder> logger)
 {
     // On containerd image stores (such as Docker Desktop), BuildKit attaches a provenance attestation
     // by default, turning single-platform builds into OCI image indexes rather than image manifests.
@@ -38,7 +46,11 @@ public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner p
                 environment: [],
                 cancellationToken,
                 LogLevel.Debug)
-            .MapError(error => (GetPlatformError)error)
+            .MapError(GetPlatformError (error) => error switch
+            {
+                ProcessFailedToStart e => e,
+                DockerCommandFailure e => e,
+            })
             .Bind(ParsePlatform);
 
     private static Result<string, GetPlatformError> ParsePlatform(ProcessTextOutput output)
@@ -49,7 +61,7 @@ public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner p
             : platform;
     }
 
-    public Task<Result<ImageManifest, ProcessError>> BuildAsync(BuildStep step, CancellationToken cancellationToken)
+    public Task<Result<ImageManifest, DockerCommandError>> BuildAsync(BuildStep step, CancellationToken cancellationToken)
     {
         List<string> arguments = ["build", "--platform", step.Platform, "--progress=plain"];
 
@@ -82,7 +94,11 @@ public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner p
 
         return step.Tags
             .TraverseAsync(source => PushTagAsync(source, pushRegistry, pushedRepository, cancellationToken))
-            .MapError(error => (PushError)error)
+            .MapError(PushError (error) => error switch
+            {
+                ProcessFailedToStart e => e,
+                DockerCommandFailure e => e,
+            })
             .Bind(digests => ResolveSingleDigest(step.Key, digests))
             .Map(digest => new ImageManifest
             {
@@ -93,7 +109,7 @@ public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner p
             });
     }
 
-    private async Task<Result<string, ProcessError>> PushTagAsync(
+    private async Task<Result<string, DockerCommandError>> PushTagAsync(
         ImageReference source,
         string pushRegistry,
         string pushedRepository,
@@ -110,23 +126,23 @@ public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner p
 
         if (destination != source)
         {
-            Result<ProcessTextOutput, ProcessError> tagResult = await RunDockerAsync(
+            Result<ProcessTextOutput, DockerCommandError> tagResult = await RunDockerAsync(
                 arguments: ["tag", sourceRef, destinationRef],
                 environment: [],
                 cancellationToken);
 
-            if (tagResult is ProcessError tagError)
+            if (tagResult is DockerCommandError tagError)
             {
                 return tagError;
             }
         }
 
-        Result<ProcessTextOutput, ProcessError> pushResult = await RunDockerAsync(
+        Result<ProcessTextOutput, DockerCommandError> pushResult = await RunDockerAsync(
             arguments: ["push", destinationRef],
             environment: [],
             cancellationToken);
 
-        if (pushResult is ProcessError pushError)
+        if (pushResult is DockerCommandError pushError)
         {
             return pushError;
         }
@@ -143,10 +159,30 @@ public sealed class DockerImageBuilder(IOrasService orasService, ProcessRunner p
             : (PushError)new DigestMismatch(key, distinctDigests);
     }
 
-    private Task<Result<ProcessTextOutput, ProcessError>> RunDockerAsync(
+    private Task<Result<ProcessTextOutput, DockerCommandError>> RunDockerAsync(
         IEnumerable<string> arguments,
         Dictionary<string, string> environment,
         CancellationToken cancellationToken,
-        LogLevel outputLogLevel = LogLevel.Information) =>
-        processRunner.RunAsync("docker", arguments, environment, cancellationToken, outputLogLevel);
+        LogLevel logLevel = LogLevel.Information)
+    {
+        string[] args = [.. arguments];
+        string argumentsText = string.Join(' ', args);
+        string environmentText = $"[{string.Join(", ", environment.Select(pair => $"{pair.Key}={pair.Value}"))}]";
+
+        logger.Log(logLevel, "Running: docker {Arguments} (env: {Environment})", argumentsText, environmentText);
+
+        return processRunner
+            .RunAsync(
+                fileName: "docker",
+                arguments: args,
+                environment: environment,
+                onOutputLine: line => Console.WriteLine(line.Content),
+                cancellationToken: cancellationToken)
+            .MapError(error => (DockerCommandError)error)
+            .Bind(output => output.ExitStatus.ExitCode switch
+            {
+                0 => (Result<ProcessTextOutput, DockerCommandError>)output,
+                _ => (DockerCommandError)new DockerCommandFailure(argumentsText, output),
+            });
+    }
 }

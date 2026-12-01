@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
@@ -116,7 +117,11 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             .TraverseAsync(step => dockerImageBuilder.BuildAsync(step, cancellationToken)
                 .Map(manifest => KeyValuePair.Create(step.Key.ToString(), manifest)))
             .Map(pairs => pairs.ToDictionary())
-            .MapError(error => (BuildxError)error);
+            .MapError(BuildxError (error) => error switch
+            {
+                ProcessFailedToStart e => e,
+                DockerCommandFailure e => e,
+            });
 
     private Task<Result<Dictionary<string, ImageManifest>, BuildxError>> PushImagesAsync(
         IReadOnlyList<BuildStep> steps,
@@ -129,7 +134,8 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             .Map(pairs => pairs.ToDictionary())
             .MapError(BuildxError (error) => error switch
             {
-                ProcessError e => e,
+                ProcessFailedToStart e => e,
+                DockerCommandFailure e => e,
                 DigestMismatch e => e,
             });
 
@@ -198,7 +204,8 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             .GetPlatformAsync(cancellationToken)
             .MapError(BuildxError (error) => error switch
             {
-                ProcessError e => e,
+                ProcessFailedToStart e => e,
+                DockerCommandFailure e => e,
                 DockerPlatformUnavailable e => e,
             });
 
@@ -290,8 +297,14 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
                 $"Platform '{key}' has no tags. Pushing manifests by digest without a tag is not supported by the Docker CLI."))}
             """,
 
-        ProcessError e =>
-            $"Command '{e.FileName} {e.Arguments}' exited with exit code {e.Output.ExitStatus.ExitCode}.",
+        ProcessFailedToStart { Reason: { Length: > 0 } reason } e =>
+            $"Failed to start '{e.FileName} {e.Arguments}': {reason}",
+
+        ProcessFailedToStart e =>
+            $"Failed to start '{e.FileName} {e.Arguments}'.",
+
+        DockerCommandFailure e =>
+            $"Command 'docker {e.Arguments}' exited with exit code {e.Output.ExitStatus.ExitCode}.",
 
         DockerPlatformUnavailable =>
             "Failed to determine local Docker platform.",

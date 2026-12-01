@@ -162,14 +162,12 @@ public sealed class DockerImageBuilder(
         string sourceRef = source.ToString();
         string destinationRef = destination.ToString();
 
-        Result<Unit, DockerCommandError> initial = Unit.Value;
+        Task<Result<ProcessTextOutput, DockerCommandError>> pushResult = destination != source
+            ? RunDockerAsync(["tag", sourceRef, destinationRef], environment: [], cancellationToken)
+                .BindAsync(_ => RunDockerAsync(["push", destinationRef], environment: [], cancellationToken))
+            : RunDockerAsync(["push", destinationRef], environment: [], cancellationToken);
 
-        return initial
-            .BindAsyncIf(
-                destination != source,
-                _ => RunDockerAsync(["tag", sourceRef, destinationRef], environment: [], cancellationToken)
-                    .Map(_ => Unit.Value))
-            .BindAsync(_ => RunDockerAsync(["push", destinationRef], environment: [], cancellationToken))
+        return pushResult
             .MapError(error => (PushTagError)error)
             .BindAsync(_ => GetDigestAsync(destinationRef, cancellationToken)
                 .MapError(error => (PushTagError)error));

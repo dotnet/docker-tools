@@ -28,12 +28,6 @@ public readonly union Result<TValue, TError>(TValue, TError)
             TError error => Task.FromResult<Result<TNext, TError>>(error),
         };
 
-    public Result<TValue, TError> BindIf(bool condition, Func<TValue, Result<TValue, TError>> next) =>
-        condition ? Bind(next) : this;
-
-    public Task<Result<TValue, TError>> BindAsyncIf(bool condition, Func<TValue, Task<Result<TValue, TError>>> next) =>
-        condition ? BindAsync(next) : Task.FromResult(this);
-
     public Result<TNext, TError> Map<TNext>(Func<TValue, TNext> map)
         where TNext : notnull =>
         this switch
@@ -72,14 +66,6 @@ public static class ResultExtensions
         public async Task<Result<TNext, TError>> BindAsync<TNext>(Func<TValue, Task<Result<TNext, TError>>> next)
             where TNext : notnull =>
             await (await resultTask).BindAsync(next);
-
-        public async Task<Result<TValue, TError>> BindIf(bool condition, Func<TValue, Result<TValue, TError>> next) =>
-            (await resultTask).BindIf(condition, next);
-
-        public async Task<Result<TValue, TError>> BindAsyncIf(
-            bool condition,
-            Func<TValue, Task<Result<TValue, TError>>> next) =>
-            await (await resultTask).BindAsyncIf(condition, next);
 
         public async Task<Result<TNext, TError>> Map<TNext>(Func<TValue, TNext> map)
             where TNext : notnull =>

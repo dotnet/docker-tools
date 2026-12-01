@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.CommandLine;
 using System.CommandLine.Parsing;
+using System.Linq;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
@@ -17,7 +18,8 @@ public sealed record BuildxOptions(
     string? RegistryOverride,
     string RepoPrefix,
     string? OutputPath,
-    IReadOnlyDictionary<string, string> BuildArgs)
+    IReadOnlyDictionary<string, string> BuildArgs,
+    string[] DockerBuildOptions)
 {
     private static readonly Argument<string> ManifestArgument = new("Manifest")
     {
@@ -65,6 +67,12 @@ public sealed record BuildxOptions(
             "--build-arg",
             "Build argument to pass to the Dockerfiles (<name>=<value>)");
 
+    private static readonly Option<string[]> DockerBuildOption = new("--build-option")
+    {
+        Description = "Additional argument to pass directly to docker build. Repeat for multiple arguments and quote values containing spaces.",
+        AllowMultipleArgumentsPerToken = true
+    };
+
     public static IEnumerable<Argument> GetCliArguments() =>
         [ManifestArgument];
 
@@ -77,7 +85,8 @@ public sealed record BuildxOptions(
             RegistryOverrideOption,
             RepoPrefixOption,
             OutputOption,
-            BuildArgsOption
+            BuildArgsOption,
+            DockerBuildOption
         ];
 
     public static BuildxOptions Parse(ParseResult parseResult) =>
@@ -90,7 +99,11 @@ public sealed record BuildxOptions(
             RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
             RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
             OutputPath: parseResult.GetValue(OutputOption),
-            BuildArgs: parseResult.GetValue(BuildArgsOption) ?? []);
+            BuildArgs: parseResult.GetValue(BuildArgsOption) ?? [],
+            DockerBuildOptions: (parseResult.GetValue(DockerBuildOption) ?? [])
+                .Where(option => !string.IsNullOrWhiteSpace(option))
+                .SelectMany(CommandLineParser.SplitCommandLine)
+                .ToArray());
 
     private static PlatformKey[] ParseKeyOption(ArgumentResult argumentResult)
     {

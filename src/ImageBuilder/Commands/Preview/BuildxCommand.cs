@@ -116,7 +116,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
         CancellationToken cancellationToken) =>
         steps
             .TraverseAsync(step => dockerImageBuilder
-                .BuildAsync(step, options.NoCache, cancellationToken)
+                .BuildAsync(step, options.NoCache, options.DockerBuildOptions, cancellationToken)
                 .Map(manifest => KeyValuePair.Create(step.Key.ToString(), manifest)))
             .Map(pairs => pairs.ToDictionary())
             .MapError(BuildxError (error) => error switch

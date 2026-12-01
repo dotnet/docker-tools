@@ -12,7 +12,7 @@ WORKDIR /image-builder
 ENV NUGET_PACKAGES=/nuget
 
 # restore packages before copying entire source - provides optimizations when rebuilding
-COPY NuGet.config Directory.Packages.props ./
+COPY NuGet.config Directory.Build.props Directory.Build.targets Directory.Packages.props ./
 COPY ImageBuilder/Microsoft.DotNet.ImageBuilder.csproj ./ImageBuilder/
 COPY ImageBuilder.Models/Microsoft.DotNet.ImageBuilder.Models.csproj ./ImageBuilder.Models/
 COPY GitAutomation/Microsoft.DotNet.GitAutomation.csproj ./GitAutomation/

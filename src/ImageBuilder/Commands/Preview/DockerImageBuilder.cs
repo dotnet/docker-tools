@@ -64,6 +64,7 @@ public sealed class DockerImageBuilder(
     public Task<Result<ImageManifest, DockerCommandError>> BuildAsync(
         BuildStep step,
         bool noCache,
+        IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
     {
         List<string> arguments = ["build", "--platform", step.Platform, "--progress=plain"];
@@ -88,6 +89,8 @@ public sealed class DockerImageBuilder(
             arguments.Add("--build-arg");
             arguments.Add($"{key}={value}");
         }
+
+        arguments.AddRange(dockerBuildOptions);
 
         arguments.Add(step.BuildContextPath);
 

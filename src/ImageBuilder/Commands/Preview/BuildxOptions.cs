@@ -16,7 +16,8 @@ public sealed record BuildxOptions(
     bool Push,
     string? RegistryOverride,
     string RepoPrefix,
-    string? OutputPath)
+    string? OutputPath,
+    IReadOnlyDictionary<string, string> BuildArgs)
 {
     private static readonly Argument<string> ManifestArgument = new("Manifest")
     {
@@ -59,6 +60,11 @@ public sealed record BuildxOptions(
         Description = "Path to write the V2 image artifact details JSON file"
     };
 
+    private static readonly Option<Dictionary<string, string>> BuildArgsOption =
+        CliHelper.CreateDictionaryOption(
+            "--build-arg",
+            "Build argument to pass to the Dockerfiles (<name>=<value>)");
+
     public static IEnumerable<Argument> GetCliArguments() =>
         [ManifestArgument];
 
@@ -70,7 +76,8 @@ public sealed record BuildxOptions(
             PushOption,
             RegistryOverrideOption,
             RepoPrefixOption,
-            OutputOption
+            OutputOption,
+            BuildArgsOption
         ];
 
     public static BuildxOptions Parse(ParseResult parseResult) =>
@@ -82,7 +89,8 @@ public sealed record BuildxOptions(
             Push: parseResult.GetValue(PushOption),
             RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
             RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
-            OutputPath: parseResult.GetValue(OutputOption));
+            OutputPath: parseResult.GetValue(OutputOption),
+            BuildArgs: parseResult.GetValue(BuildArgsOption) ?? []);
 
     private static PlatformKey[] ParseKeyOption(ArgumentResult argumentResult)
     {

@@ -12,4 +12,5 @@ public sealed record BuildStep(
     string Platform,
     string DockerfilePath,
     string BuildContextPath,
-    IReadOnlyList<ImageReference> Tags);
+    IReadOnlyList<ImageReference> Tags,
+    IReadOnlyDictionary<string, string> BuildArgs);

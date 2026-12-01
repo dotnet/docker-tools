@@ -32,7 +32,7 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             await LoadManifest(options.ManifestPath)
                 .BindAsync(manifest =>
                     SelectPlatformsAsync(manifest.Graph, options, cancellationToken)
-                        .Bind(platforms => CreateBuildSteps(manifest.ManifestFile, platforms))
+                        .Bind(platforms => CreateBuildSteps(manifest.ManifestFile, platforms, options.BuildArgs))
                         .BindAsync(steps => options.Push switch
                         {
                             true => CreatePushTarget(manifest.ManifestFile.Manifest, options, steps)
@@ -230,7 +230,8 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
 
     private static Result<IReadOnlyList<BuildStep>, BuildxError> CreateBuildSteps(
         ManifestFile manifestFile,
-        IReadOnlyList<PlatformEntry> platforms)
+        IReadOnlyList<PlatformEntry> platforms,
+        IReadOnlyDictionary<string, string> cliBuildArgs)
     {
         List<BuildStep> steps = [];
         List<MissingDockerfile> missing = [];
@@ -247,13 +248,15 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
             }
 
             ImageReference[] tags = [.. platform.GetPlatformReferences()];
+            Dictionary<string, string> buildArgs = GetBuildArgs(cliBuildArgs, platform.ImagePlatform.BuildArgs);
             BuildStep step = new(
                 Key: platform.Key,
                 Repository: platform.Repo.Name,
                 Platform: platform.ImagePlatform.Platform,
                 DockerfilePath: dockerfilePath,
                 BuildContextPath: buildContextPath,
-                Tags: tags);
+                Tags: tags,
+                BuildArgs: buildArgs);
 
             steps.Add(step);
         }
@@ -261,6 +264,25 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
         return missing.Count > 0
             ? (BuildxError)new MissingDockerfiles(missing)
             : steps;
+    }
+
+    private static Dictionary<string, string> GetBuildArgs(
+        IReadOnlyDictionary<string, string> cliBuildArgs,
+        IReadOnlyDictionary<string, string> platformBuildArgs)
+    {
+        Dictionary<string, string> buildArgs = [];
+
+        foreach ((string key, string value) in platformBuildArgs)
+        {
+            buildArgs[key] = value;
+        }
+
+        foreach ((string key, string value) in cliBuildArgs)
+        {
+            buildArgs[key] = value;
+        }
+
+        return buildArgs;
     }
 
     private int ReportError(BuildxError error)

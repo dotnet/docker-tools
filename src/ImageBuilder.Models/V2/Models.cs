@@ -72,6 +72,11 @@ public sealed record ImagePlatform
     /// Platforms in this manifest that must be built before this platform.
     /// </summary>
     public PlatformKey[] DependsOn { get; set; } = [];
+
+    /// <summary>
+    /// Build arguments to pass to the Dockerfile build.
+    /// </summary>
+    public Dictionary<string, string> BuildArgs { get; set; } = [];
 }
 
 public sealed record Readme

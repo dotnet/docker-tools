@@ -82,6 +82,13 @@ public sealed class DockerImageBuilder(
 
         arguments.Add("-f");
         arguments.Add(step.DockerfilePath);
+
+        foreach ((string key, string value) in step.BuildArgs)
+        {
+            arguments.Add("--build-arg");
+            arguments.Add($"{key}={value}");
+        }
+
         arguments.Add(step.BuildContextPath);
 
         return RunDockerAsync(arguments, BuildEnvironment, cancellationToken)

@@ -34,6 +34,7 @@ public class BuildCommand : ManifestCommand<BuildOptions>
     /// This is specifically needed to support shared Dockerfile scenarios.
     /// </summary>
     private readonly Dictionary<string, string> _sourceDigestCopyLocationMapping = [];
+    private readonly Dictionary<string, string> _parentDigestsFromOtherLegs = [];
 
     private ImageArtifactDetails? _imageArtifactDetails;
 
@@ -91,6 +92,7 @@ public class BuildCommand : ManifestCommand<BuildOptions>
         }
 
         await ExecuteWithDockerCredentialsAsync(PullBaseImagesAsync, cancellationToken);
+        await ExecuteWithDockerCredentialsAsync(PullInternalParentImagesAsync, cancellationToken);
         await BuildImagesAsync(cancellationToken);
 
         if (_processedTagNames.Count > 0 || _imageCacheService.HasAnyCachedPlatforms)
@@ -234,19 +236,24 @@ public class BuildCommand : ManifestCommand<BuildOptions>
         string? baseImageDigest = platform.BaseImageDigest;
         if (platform.BaseImageDigest is null && platform.PlatformInfo?.FinalStageFromImage is not null)
         {
-            if (!platformDataByTag.TryGetValue(platform.PlatformInfo.FinalStageFromImage, out PlatformData? basePlatformData))
+            if (platformDataByTag.TryGetValue(platform.PlatformInfo.FinalStageFromImage, out PlatformData? basePlatformData))
             {
-                throw new InvalidOperationException(
-                    $"Unable to find platform data for tag '{platform.PlatformInfo.FinalStageFromImage}'. " +
-                    "It's likely that the platforms are not ordered according to dependency.");
-            }
+                if (basePlatformData.Digest == null)
+                {
+                    throw new InvalidOperationException($"Digest for platform '{basePlatformData.GetIdentifier()}' has not been calculated yet.");
+                }
 
-            if (basePlatformData.Digest == null)
+                baseImageDigest = basePlatformData.Digest;
+            }
+            else
             {
-                throw new InvalidOperationException($"Digest for platform '{basePlatformData.GetIdentifier()}' has not been calculated yet.");
+                // A parent built by another leg (split dependency graph) has no platform data here.
+                baseImageDigest = _parentDigestsFromOtherLegs.TryGetValue(platform.PlatformInfo.FinalStageFromImage, out string? parentDigest)
+                    ? parentDigest
+                    : throw new InvalidOperationException(
+                        $"Unable to find platform data for tag '{platform.PlatformInfo.FinalStageFromImage}'. " +
+                        "It's likely that the platforms are not ordered according to dependency.");
             }
-
-            baseImageDigest = basePlatformData.Digest;
         }
 
         if (platform.PlatformInfo?.FinalStageFromImage is not null && baseImageDigest is not null)
@@ -723,6 +730,47 @@ public class BuildCommand : ManifestCommand<BuildOptions>
                 _dockerService.CreateTag(pullTag, fromImage, Options.IsDryRun, cancellationToken);
             }
         });
+    }
+
+    /// <summary>
+    /// Pulls the internal FROM images that none of the Dockerfiles being built here produce. With a split dependency
+    /// graph matrix, those parents were built and pushed to the build registry by an earlier leg of the same run.
+    /// </summary>
+    private async Task PullInternalParentImagesAsync(CancellationToken cancellationToken)
+    {
+        if (!Options.IsPullParentsFromOtherLegsEnabled || Options.IsSkipPullingEnabled)
+        {
+            return;
+        }
+
+        HashSet<string> producedTags = Manifest.GetFilteredImages()
+            .SelectMany(image => image.FilteredPlatforms.SelectMany(platform => platform.Tags).Concat(image.SharedTags))
+            .Select(tag => tag.FullyQualifiedName)
+            .ToHashSet(StringComparer.Ordinal);
+
+        List<(string FromImage, string PlatformLabel)> parents = Manifest.GetFilteredPlatforms()
+            .SelectMany(platform => platform.InternalFromImages.Select(fromImage => (fromImage, platform.PlatformLabel)))
+            .Where(parent => !producedTags.Contains(parent.fromImage))
+            .DistinctBy(parent => parent.fromImage)
+            .ToList();
+
+        if (parents.Count == 0)
+        {
+            return;
+        }
+
+        _logger.LogInformation("PULLING INTERNAL BASE IMAGES BUILT BY ANOTHER LEG");
+
+        foreach ((string fromImage, string platformLabel) in parents)
+        {
+            _dockerService.PullImage(fromImage, platformLabel, Options.IsDryRun, cancellationToken);
+
+            string? digest = await _imageDigestCache.GetLocalImageDigestAsync(fromImage, Options.IsDryRun, cancellationToken);
+            if (digest is not null)
+            {
+                _parentDigestsFromOtherLegs[fromImage] = digest;
+            }
+        }
     }
 
     private IEnumerable<PlatformData> GetProcessedPlatforms() => _imageArtifactDetails?.Repos

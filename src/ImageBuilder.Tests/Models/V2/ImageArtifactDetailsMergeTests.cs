@@ -105,7 +105,7 @@ public sealed class ImageArtifactDetailsMergeTests
         details.Manifests.Count > 0 || details.Indexes.Count > 0;
 
     private static ImageArtifactDetails Copy(ImageArtifactDetails details) =>
-        new() { Manifests = new(details.Manifests), Indexes = new(details.Indexes) };
+        new() { Manifests = [with(details.Manifests)], Indexes = [with(details.Indexes)] };
 
     private static IEnumerable<string> DuplicateKeys(IEnumerable<IEnumerable<string>> keysPerInput) =>
         keysPerInput

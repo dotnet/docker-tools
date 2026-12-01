@@ -48,11 +48,6 @@ public sealed record ImageManifest
     /// The tags that point to this image manifest.
     /// </summary>
     public string[] Tags { get; set; } = [];
-
-    /// <summary>
-    /// The base image used to build this image manifest.
-    /// </summary>
-    public BaseImage? BaseImage { get; set; }
 }
 
 /// <summary>
@@ -89,17 +84,4 @@ public sealed record ImageIndex
     /// is sufficient to unambiguously identify each manifest.
     /// </remarks>
     public required string[] Manifests { get; set; }
-}
-
-public sealed record BaseImage
-{
-    /// <summary>
-    /// The fully qualified name of the base image, including the registry, repository, and tag.
-    /// </summary>
-    public required string Image { get; set; }
-
-    /// <summary>
-    /// The digest of the base image, in the format "algorithm:hash".
-    /// </summary>
-    public required string Digest { get; set; }
 }

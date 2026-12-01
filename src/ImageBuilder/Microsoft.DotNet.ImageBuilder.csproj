@@ -7,10 +7,9 @@
     <RootNamespace>Microsoft.DotNet.ImageBuilder</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <!-- Explicit Nullable and runtime-async settings required for Docker builds from src/ context (won't see root Directory.Build.props).
+    <!-- Explicit Nullable setting required for Docker builds from src/ context (won't see root Directory.Build.props).
          Tracking issue for fixing context directory: https://github.com/dotnet/docker-tools/issues/1592 -->
     <Nullable>enable</Nullable>
-    <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 
   <PropertyGroup Label="Tool Packaging">

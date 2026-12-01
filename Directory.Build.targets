@@ -6,8 +6,4 @@
     <RestoreEnablePackagePruning>true</RestoreEnablePackagePruning>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0' and !$([System.String]::Copy('$(Features)').Contains('runtime-async='))">
-    <Features>$(Features);runtime-async=on</Features>
-  </PropertyGroup>
-
 </Project>

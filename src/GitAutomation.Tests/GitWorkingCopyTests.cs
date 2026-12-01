@@ -60,6 +60,7 @@ public sealed class GitWorkingCopyTests
             IEnumerable<string> arguments,
             string? workingDirectory = null,
             IReadOnlyDictionary<string, string>? environment = null,
+            string? standardInput = null,
             Action<ProcessOutputLine>? onOutputLine = null,
             CancellationToken cancellationToken = default)
         {

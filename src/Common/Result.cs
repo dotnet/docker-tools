@@ -94,6 +94,30 @@ public static class ResultExtensions
             (await resultTask).MapError(map);
     }
 
+    extension<TResource, TError>(Result<TResource, TError> result)
+        where TResource : notnull, IAsyncDisposable
+        where TError : notnull
+    {
+        public Task<Result<TNext, TError>> UsingAsync<TNext>(Func<TResource, Task<Result<TNext, TError>>> use)
+            where TNext : notnull =>
+            result.BindAsync(async resource =>
+            {
+                await using (resource)
+                {
+                    return await use(resource);
+                }
+            });
+    }
+
+    extension<TResource, TError>(Task<Result<TResource, TError>> resultTask)
+        where TResource : notnull, IAsyncDisposable
+        where TError : notnull
+    {
+        public async Task<Result<TNext, TError>> UsingAsync<TNext>(Func<TResource, Task<Result<TNext, TError>>> use)
+            where TNext : notnull =>
+            await (await resultTask).UsingAsync(use);
+    }
+
     extension<TInput>(IEnumerable<TInput> items)
     {
         /// <summary>

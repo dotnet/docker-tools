@@ -32,6 +32,9 @@ public interface IProcessRunner
     /// <param name="environment">
     /// Environment variables set for the process, or <see langword="null"/> for no overrides.
     /// </param>
+    /// <param name="standardInput">
+    /// Optional text written to the process's standard input before closing the stream, or <see langword="null"/>.
+    /// </param>
     /// <param name="onOutputLine">
     /// An optional callback invoked for each line written to standard output or standard error.
     /// </param>
@@ -42,6 +45,7 @@ public interface IProcessRunner
         IEnumerable<string> arguments,
         string? workingDirectory = null,
         IReadOnlyDictionary<string, string>? environment = null,
+        string? standardInput = null,
         Action<ProcessOutputLine>? onOutputLine = null,
         CancellationToken cancellationToken = default);
 }

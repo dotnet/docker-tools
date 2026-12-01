@@ -109,8 +109,9 @@ public class BuildxCommand(
         BuildxOptions options,
         IReadOnlyList<BuildStep> steps) =>
             GetPushRegistry(manifest, options.RegistryOverride)
-                .Bind(registry => EnsurePlatformsHaveTags(steps)
-                    .Map(_ => new PushTarget(registry, options.RepoPrefix)));
+            .Bind(registry =>
+                EnsurePlatformsHaveTags(steps)
+                .Map(_ => new PushTarget(registry, options.RepoPrefix)));
 
     private Task<Result<Dictionary<string, ImageManifest>, BuildxError>> BuildWithCredentialsAsync(
         Manifest manifest,
@@ -266,7 +267,6 @@ public class BuildxCommand(
             }
 
             ImageReference[] tags = [.. platform.GetPlatformReferences()];
-            Dictionary<string, string> buildArgs = GetBuildArgs(cliBuildArgs, platform.ImagePlatform.BuildArgs);
             BuildStep step = new(
                 Key: platform.Key,
                 Repository: platform.Repo.Name,
@@ -274,7 +274,7 @@ public class BuildxCommand(
                 DockerfilePath: dockerfilePath,
                 BuildContextPath: buildContextPath,
                 Tags: tags,
-                BuildArgs: buildArgs);
+                BuildArgs: platform.ImagePlatform.BuildArgs.WithOverrides(cliBuildArgs));
 
             steps.Add(step);
         }
@@ -282,25 +282,6 @@ public class BuildxCommand(
         return missing.Count > 0
             ? (BuildxError)new MissingDockerfiles(missing)
             : steps;
-    }
-
-    private static Dictionary<string, string> GetBuildArgs(
-        IReadOnlyDictionary<string, string> cliBuildArgs,
-        IReadOnlyDictionary<string, string> platformBuildArgs)
-    {
-        Dictionary<string, string> buildArgs = [];
-
-        foreach ((string key, string value) in platformBuildArgs)
-        {
-            buildArgs[key] = value;
-        }
-
-        foreach ((string key, string value) in cliBuildArgs)
-        {
-            buildArgs[key] = value;
-        }
-
-        return buildArgs;
     }
 
     private int ReportError(BuildxError error)

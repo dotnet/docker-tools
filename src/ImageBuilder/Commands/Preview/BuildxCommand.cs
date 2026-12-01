@@ -42,9 +42,10 @@ public class BuildxCommand(
                                 BuildWithCredentialsAsync(manifest.ManifestFile.Manifest, steps, options, cancellationToken)
                                 .BindAsync(_ => PushWithCredentialsAsync(steps, target, cancellationToken)))
                         : BuildWithCredentialsAsync(manifest.ManifestFile.Manifest, steps, options, cancellationToken))
-                    .BindIf(
-                        !string.IsNullOrWhiteSpace(options.OutputPath),
-                        manifests => WriteArtifacts(manifests, options.OutputPath!)));
+                    .Bind(manifests =>
+                        !string.IsNullOrWhiteSpace(options.OutputPath)
+                            ? WriteArtifacts(manifests, options.OutputPath)
+                            : manifests));
 
         return result switch
         {
@@ -219,32 +220,35 @@ public class BuildxCommand(
             ? registry
             : (BuildxError)new MissingPushRegistry();
 
-    private async Task<Result<IReadOnlyList<PlatformKey>, BuildxError>> GetLocalPlatformKeysAsync(
+    private Task<Result<IReadOnlyList<PlatformKey>, BuildxError>> GetLocalPlatformKeysAsync(
         DependencyGraph graph,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+            dockerImageBuilder
+            .GetPlatformAsync(cancellationToken)
+            .MapError(error => (BuildxError)error)
+            .Bind(localPlatform =>
+                MatchLocalPlatformKeys(graph, localPlatform)
+                .MapError(error => (BuildxError)error));
+
+    private static Result<IReadOnlyList<PlatformKey>, NoMatchingLocalPlatform> MatchLocalPlatformKeys(
+        DependencyGraph graph,
+        string localPlatform)
     {
         // localPlatform is "<os>/<arch>" without a variant, e.g. "linux/amd64", "linux/arm64", or "windows/amd64".
         // Manifest platforms may include a variant. When localPlatform is "linux/arm64":
         //   "linux/arm64" -> match, "linux/arm64/v8" -> match, "linux/arm/v7" -> no, "linux/amd64" -> no.
-        Result<string, BuildxError> platformResult = await dockerImageBuilder
-            .GetPlatformAsync(cancellationToken)
-            .MapError(error => (BuildxError)error);
+        string variantPrefix = $"{localPlatform}/";
 
-        return platformResult.Bind<IReadOnlyList<PlatformKey>>(localPlatform =>
-        {
-            string variantPrefix = $"{localPlatform}/";
+        List<PlatformKey> matchingKeys = graph.Platforms
+            .Where(pair =>
+                pair.Value.ImagePlatform.Platform.Equals(localPlatform, StringComparison.Ordinal)
+                || pair.Value.ImagePlatform.Platform.StartsWith(variantPrefix, StringComparison.Ordinal))
+            .Select(pair => pair.Key)
+            .ToList();
 
-            List<PlatformKey> matchingKeys = graph.Platforms
-                .Where(pair =>
-                    pair.Value.ImagePlatform.Platform.Equals(localPlatform, StringComparison.Ordinal)
-                    || pair.Value.ImagePlatform.Platform.StartsWith(variantPrefix, StringComparison.Ordinal))
-                .Select(pair => pair.Key)
-                .ToList();
-
-            return matchingKeys.Count > 0
-                ? matchingKeys
-                : (BuildxError)new NoMatchingLocalPlatform(localPlatform);
-        });
+        return matchingKeys.Count > 0
+            ? matchingKeys
+            : new NoMatchingLocalPlatform(localPlatform);
     }
 
     private static Result<IReadOnlyList<BuildStep>, BuildxError> CreateBuildSteps(

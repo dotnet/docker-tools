@@ -42,9 +42,9 @@ public class BuildxCommand(
                                 BuildWithCredentialsAsync(manifest.ManifestFile.Manifest, steps, options, cancellationToken)
                                 .BindAsync(_ => PushWithCredentialsAsync(steps, target, cancellationToken)))
                         : BuildWithCredentialsAsync(manifest.ManifestFile.Manifest, steps, options, cancellationToken))
-                    .BindAsyncIf(
+                    .BindIf(
                         !string.IsNullOrWhiteSpace(options.OutputPath),
-                        manifests => WriteArtifactsAsync(manifests, options.OutputPath!, cancellationToken)));
+                        manifests => WriteArtifacts(manifests, options.OutputPath!)));
 
         return result switch
         {
@@ -185,10 +185,9 @@ public class BuildxCommand(
         };
     }
 
-    private static async Task<Result<Dictionary<string, ImageManifest>, BuildxError>> WriteArtifactsAsync(
+    private static Result<Dictionary<string, ImageManifest>, BuildxError> WriteArtifacts(
         Dictionary<string, ImageManifest> manifests,
-        string outputPath,
-        CancellationToken cancellationToken)
+        string outputPath)
     {
         try
         {
@@ -205,7 +204,7 @@ public class BuildxCommand(
             };
 
             string json = ImageArtifactDetailsSerializer.Serialize(details);
-            await File.WriteAllTextAsync(path: fullOutputPath, contents: json, cancellationToken);
+            File.WriteAllText(path: fullOutputPath, contents: json);
             return manifests;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

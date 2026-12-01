@@ -1,6 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Diagnostics;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Microsoft.DotNet.GitAutomation.Tests;
@@ -53,19 +55,21 @@ public sealed class GitWorkingCopyTests
     {
         public List<IReadOnlyDictionary<string, string>> Environments { get; } = [];
 
-        public Task<ProcessResult> RunAsync(
-            string? workingDirectory,
+        public Task<Result<ProcessTextOutput, ProcessFailedToStart>> RunAsync(
             string fileName,
             IEnumerable<string> arguments,
-            IReadOnlyDictionary<string, string>? environment,
-            CancellationToken cancellationToken)
+            string? workingDirectory = null,
+            IReadOnlyDictionary<string, string>? environment = null,
+            Action<ProcessOutputLine>? onOutputLine = null,
+            CancellationToken cancellationToken = default)
         {
             if (environment is not null)
             {
                 Environments.Add(environment);
             }
 
-            return Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            return Task.FromResult<Result<ProcessTextOutput, ProcessFailedToStart>>(
+                new ProcessTextOutput(new ProcessExitStatus(0, canceled: false, signal: null), string.Empty, string.Empty, 0));
         }
     }
 }

@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
@@ -29,7 +30,8 @@ public readonly union BuildxError(
     MissingDockerfiles,
     MissingPushRegistry,
     UntaggedPlatforms,
-    ProcessError,
+    ProcessFailedToStart,
+    DockerCommandFailure,
     DockerPlatformUnavailable,
     DigestMismatch,
     OutputWriteFailure);

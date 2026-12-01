@@ -1,6 +1,7 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -33,7 +34,7 @@ public sealed class PullRequestManager
     /// <param name="loggerFactory">Creates loggers, or <see langword="null"/> to disable logging.</param>
     public PullRequestManager(ILoggerFactory? loggerFactory = null)
         : this(
-            new ProcessRunner((loggerFactory ?? NullLoggerFactory.Instance).CreateLogger<ProcessRunner>()),
+            new ProcessRunner(),
             loggerFactory ?? NullLoggerFactory.Instance)
     {
     }

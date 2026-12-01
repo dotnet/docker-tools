@@ -1,8 +1,10 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Diagnostics;
 using Azure.Identity;
 using Azure.Security.KeyVault.Keys.Cryptography;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.GitAutomation;
 using Microsoft.DotNet.GitAutomation.GitHub;
 using Microsoft.Extensions.Logging;
@@ -25,7 +27,7 @@ using ILoggerFactory loggerFactory = LoggerFactory.Create(builder => builder.Add
     options.TimestampFormat = "HH:mm:ss ";
 }));
 
-ProcessRunner processRunner = new(loggerFactory.CreateLogger<ProcessRunner>());
+ProcessRunner processRunner = new();
 ILogger logger = loggerFactory.CreateLogger("ImageBuilder.Updater");
 CancellationToken cancellationToken = GetCancellationToken();
 
@@ -203,11 +205,20 @@ static async Task<string> RunProcessAsync(
     CancellationToken cancellationToken,
     bool writeOutput = true)
 {
-    ProcessResult result = await processRunner.RunAsync(
-        workingDirectory,
-        fileName,
-        arguments,
-        cancellationToken);
+    Result<ProcessTextOutput, ProcessFailedToStart> runResult = await processRunner.RunAsync(
+        fileName: fileName,
+        arguments: arguments,
+        workingDirectory: workingDirectory,
+        cancellationToken: cancellationToken);
+
+    ProcessTextOutput result = runResult switch
+    {
+        ProcessTextOutput processOutput => processOutput,
+        ProcessFailedToStart { Reason: { Length: > 0 } reason } failed =>
+            throw new InvalidOperationException($"Failed to start '{failed.FileName} {failed.Arguments}': {reason}"),
+        ProcessFailedToStart failed =>
+            throw new InvalidOperationException($"Failed to start '{failed.FileName} {failed.Arguments}'."),
+    };
 
     if (writeOutput && !string.IsNullOrWhiteSpace(result.StandardOutput))
     {
@@ -219,9 +230,9 @@ static async Task<string> RunProcessAsync(
         Console.Error.WriteLine(result.StandardError.TrimEnd());
     }
 
-    if (result.ExitCode != 0)
+    if (result.ExitStatus.ExitCode != 0)
     {
-        throw new InvalidOperationException($"Process '{fileName}' exited with code {result.ExitCode}.");
+        throw new InvalidOperationException($"Process '{fileName}' exited with code {result.ExitStatus.ExitCode}.");
     }
 
     string output = result.StandardOutput.Trim();

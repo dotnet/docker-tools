@@ -12,6 +12,7 @@ public sealed record BuildxOptions(
     string ManifestPath,
     PlatformKey[] SelectedKeys,
     bool IncludeDependencies,
+    bool NoCache,
     bool Push,
     string? RegistryOverride,
     string RepoPrefix,
@@ -31,6 +32,11 @@ public sealed record BuildxOptions(
     private static readonly Option<bool> IncludeDependenciesOption = new("--include-dependencies")
     {
         Description = "Include transitive upstream dependencies of the selected keys"
+    };
+
+    private static readonly Option<bool> NoCacheOption = new("--no-cache")
+    {
+        Description = "Pass --no-cache to docker build"
     };
 
     private static readonly Option<bool> PushOption = new("--push")
@@ -60,6 +66,7 @@ public sealed record BuildxOptions(
         [
             KeyOption,
             IncludeDependenciesOption,
+            NoCacheOption,
             PushOption,
             RegistryOverrideOption,
             RepoPrefixOption,
@@ -71,6 +78,7 @@ public sealed record BuildxOptions(
             ManifestPath: parseResult.GetRequiredValue(ManifestArgument),
             SelectedKeys: parseResult.GetValue(KeyOption) ?? [],
             IncludeDependencies: parseResult.GetValue(IncludeDependenciesOption),
+            NoCache: parseResult.GetValue(NoCacheOption),
             Push: parseResult.GetValue(PushOption),
             RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
             RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,

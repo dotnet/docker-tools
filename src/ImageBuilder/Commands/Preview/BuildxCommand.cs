@@ -36,9 +36,9 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
                         .BindAsync(steps => options.Push switch
                         {
                             true => CreatePushTarget(manifest.ManifestFile.Manifest, options, steps)
-                                .BindAsync(target => BuildImagesAsync(steps, cancellationToken)
+                                .BindAsync(target => BuildImagesAsync(steps, options, cancellationToken)
                                     .BindAsync(_ => PushImagesAsync(steps, target, cancellationToken))),
-                            false => BuildImagesAsync(steps, cancellationToken),
+                            false => BuildImagesAsync(steps, options, cancellationToken),
                         }))
                 .BindAsyncIf(
                     !string.IsNullOrWhiteSpace(options.OutputPath),
@@ -112,9 +112,11 @@ public class BuildxCommand(DockerImageBuilder dockerImageBuilder, ILogger<Buildx
 
     private Task<Result<Dictionary<string, ImageManifest>, BuildxError>> BuildImagesAsync(
         IReadOnlyList<BuildStep> steps,
+        BuildxOptions options,
         CancellationToken cancellationToken) =>
         steps
-            .TraverseAsync(step => dockerImageBuilder.BuildAsync(step, cancellationToken)
+            .TraverseAsync(step => dockerImageBuilder
+                .BuildAsync(step, options.NoCache, cancellationToken)
                 .Map(manifest => KeyValuePair.Create(step.Key.ToString(), manifest)))
             .Map(pairs => pairs.ToDictionary())
             .MapError(BuildxError (error) => error switch

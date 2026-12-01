@@ -61,9 +61,17 @@ public sealed class DockerImageBuilder(
             : platform;
     }
 
-    public Task<Result<ImageManifest, DockerCommandError>> BuildAsync(BuildStep step, CancellationToken cancellationToken)
+    public Task<Result<ImageManifest, DockerCommandError>> BuildAsync(
+        BuildStep step,
+        bool noCache,
+        CancellationToken cancellationToken)
     {
         List<string> arguments = ["build", "--platform", step.Platform, "--progress=plain"];
+
+        if (noCache)
+        {
+            arguments.Add("--no-cache");
+        }
 
         foreach (ImageReference reference in step.Tags)
         {

@@ -18,6 +18,7 @@ public sealed class ProcessRunner : IProcessRunner
         IEnumerable<string> arguments,
         string? workingDirectory = null,
         IReadOnlyDictionary<string, string>? environment = null,
+        string? standardInput = null,
         Action<ProcessOutputLine>? onOutputLine = null,
         CancellationToken cancellationToken = default)
     {
@@ -26,6 +27,7 @@ public sealed class ProcessRunner : IProcessRunner
 
         ProcessStartInfo startInfo = new(fileName)
         {
+            RedirectStandardInput = standardInput is not null,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -73,6 +75,10 @@ public sealed class ProcessRunner : IProcessRunner
 
         using Process process = startedProcess;
 
+        Task stdinTask = standardInput is not null
+            ? WriteStandardInputAsync(process, standardInput, cancellationToken)
+            : Task.CompletedTask;
+
         try
         {
             StringBuilder stdout = new();
@@ -91,6 +97,8 @@ public sealed class ProcessRunner : IProcessRunner
                     stdout.AppendLine(line.Content);
                 }
             }
+
+            await stdinTask;
 
             ProcessExitStatus exitStatus = await process.WaitForExitStatusAsync(cancellationToken);
             if (exitStatus.Canceled)
@@ -114,7 +122,33 @@ public sealed class ProcessRunner : IProcessRunner
                 // The process may have already exited.
             }
 
+            try
+            {
+                await stdinTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
             throw;
+        }
+    }
+
+    private static async Task WriteStandardInputAsync(
+        Process process,
+        string standardInput,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await process.StandardInput.WriteAsync(standardInput.AsMemory(), cancellationToken);
+            await process.StandardInput.FlushAsync(cancellationToken);
+            process.StandardInput.Close();
+        }
+        catch (IOException)
+        {
+            // The process may have exited before reading all of standard input.
+            // Its exit code and stderr will capture the failure.
         }
     }
 }

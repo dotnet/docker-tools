@@ -5,11 +5,15 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net.Http;
 using System.Threading.Tasks;
+using Azure;
+using Azure.Identity;
 using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Oras;
 using OrasProject.Oras.Oci;
+using OrasProject.Oras.Registry.Remote.Exceptions;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
@@ -17,13 +21,17 @@ public sealed record DockerCommandFailure(string Arguments, ProcessTextOutput Ou
 
 public sealed record DockerPlatformUnavailable;
 
+public sealed record DigestLookupFailure(string Reference, string Reason);
+
 public sealed record DigestMismatch(PlatformKey Key, IReadOnlyList<string> Digests);
 
 public readonly union DockerCommandError(ProcessFailedToStart, DockerCommandFailure);
 
-public readonly union GetPlatformError(ProcessFailedToStart, DockerCommandFailure, DockerPlatformUnavailable);
+public readonly union GetPlatformError(DockerCommandError, DockerPlatformUnavailable);
 
-public readonly union PushError(ProcessFailedToStart, DockerCommandFailure, DigestMismatch);
+public readonly union PushTagError(DockerCommandError, DigestLookupFailure);
+
+public readonly union PushError(PushTagError, DigestMismatch);
 
 public sealed class DockerImageBuilder(
     IOrasService orasService,
@@ -46,11 +54,7 @@ public sealed class DockerImageBuilder(
                 environment: [],
                 cancellationToken,
                 LogLevel.Debug)
-            .MapError(GetPlatformError (error) => error switch
-            {
-                ProcessFailedToStart e => e,
-                DockerCommandFailure e => e,
-            })
+            .MapError(error => (GetPlatformError)error)
             .Bind(ParsePlatform);
 
     private static Result<string, GetPlatformError> ParsePlatform(ProcessTextOutput output)
@@ -102,6 +106,26 @@ public sealed class DockerImageBuilder(
             });
     }
 
+    public Task<Result<Unit, DockerCommandError>> LoginAsync(
+        string registry,
+        RegistryCredentials credentials,
+        CancellationToken cancellationToken) =>
+        RunDockerAsync(
+                arguments: ["login", "-u", credentials.Username, "--password-stdin", registry],
+                environment: [],
+                cancellationToken,
+                standardInput: $"{credentials.Password}\n")
+            .Map(_ => Unit.Value);
+
+    public Task<Result<Unit, DockerCommandError>> LogoutAsync(
+        string registry,
+        CancellationToken cancellationToken) =>
+        RunDockerAsync(
+                arguments: ["logout", registry],
+                environment: [],
+                cancellationToken)
+            .Map(_ => Unit.Value);
+
     public Task<Result<ImageManifest, PushError>> PushAsync(
         BuildStep step,
         string pushRegistry,
@@ -112,11 +136,7 @@ public sealed class DockerImageBuilder(
 
         return step.Tags
             .TraverseAsync(source => PushTagAsync(source, pushRegistry, pushedRepository, cancellationToken))
-            .MapError(PushError (error) => error switch
-            {
-                ProcessFailedToStart e => e,
-                DockerCommandFailure e => e,
-            })
+            .MapError(error => (PushError)error)
             .Bind(digests => ResolveSingleDigest(step.Key, digests))
             .Map(digest => new ImageManifest
             {
@@ -127,7 +147,7 @@ public sealed class DockerImageBuilder(
             });
     }
 
-    private async Task<Result<string, DockerCommandError>> PushTagAsync(
+    private Task<Result<string, PushTagError>> PushTagAsync(
         ImageReference source,
         string pushRegistry,
         string pushedRepository,
@@ -142,31 +162,36 @@ public sealed class DockerImageBuilder(
         string sourceRef = source.ToString();
         string destinationRef = destination.ToString();
 
-        if (destination != source)
+        Result<Unit, DockerCommandError> initial = Unit.Value;
+
+        return initial
+            .BindAsyncIf(
+                destination != source,
+                _ => RunDockerAsync(["tag", sourceRef, destinationRef], environment: [], cancellationToken)
+                    .Map(_ => Unit.Value))
+            .BindAsync(_ => RunDockerAsync(["push", destinationRef], environment: [], cancellationToken))
+            .MapError(error => (PushTagError)error)
+            .BindAsync(_ => GetDigestAsync(destinationRef, cancellationToken)
+                .MapError(error => (PushTagError)error));
+    }
+
+    private async Task<Result<string, DigestLookupFailure>> GetDigestAsync(
+        string reference,
+        CancellationToken cancellationToken)
+    {
+        try
         {
-            Result<ProcessTextOutput, DockerCommandError> tagResult = await RunDockerAsync(
-                arguments: ["tag", sourceRef, destinationRef],
-                environment: [],
-                cancellationToken);
-
-            if (tagResult is DockerCommandError tagError)
-            {
-                return tagError;
-            }
+            Descriptor descriptor = await orasService.GetDescriptorAsync(reference, cancellationToken);
+            return descriptor.Digest;
         }
-
-        Result<ProcessTextOutput, DockerCommandError> pushResult = await RunDockerAsync(
-            arguments: ["push", destinationRef],
-            environment: [],
-            cancellationToken);
-
-        if (pushResult is DockerCommandError pushError)
+        catch (Exception ex) when (
+            ex is ResponseException
+            or HttpRequestException
+            or RequestFailedException
+            or AuthenticationFailedException)
         {
-            return pushError;
+            return new DigestLookupFailure(reference, ex.Message);
         }
-
-        Descriptor descriptor = await orasService.GetDescriptorAsync(destinationRef, cancellationToken);
-        return descriptor.Digest;
     }
 
     private static Result<string, PushError> ResolveSingleDigest(PlatformKey key, IReadOnlyList<string> digests)
@@ -181,7 +206,8 @@ public sealed class DockerImageBuilder(
         IEnumerable<string> arguments,
         Dictionary<string, string> environment,
         CancellationToken cancellationToken,
-        LogLevel logLevel = LogLevel.Information)
+        LogLevel logLevel = LogLevel.Information,
+        string? standardInput = null)
     {
         string[] args = [.. arguments];
         string argumentsText = string.Join(' ', args);
@@ -194,6 +220,7 @@ public sealed class DockerImageBuilder(
                 fileName: "docker",
                 arguments: args,
                 environment: environment,
+                standardInput: standardInput,
                 onOutputLine: line => Console.WriteLine(line.Content),
                 cancellationToken: cancellationToken)
             .MapError(error => (DockerCommandError)error)

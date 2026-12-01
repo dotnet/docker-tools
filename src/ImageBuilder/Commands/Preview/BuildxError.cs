@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Collections.Generic;
-using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
@@ -21,6 +20,10 @@ public sealed record MissingPushRegistry;
 
 public sealed record UntaggedPlatforms(IReadOnlyList<PlatformKey> Keys);
 
+public sealed record RegistryAuthFailure(string Registry, string Reason);
+
+public readonly union RegistryLoginError(RegistryAuthFailure, DockerCommandError);
+
 public sealed record OutputWriteFailure(string Path, string Reason);
 
 public readonly union BuildxError(
@@ -30,8 +33,8 @@ public readonly union BuildxError(
     MissingDockerfiles,
     MissingPushRegistry,
     UntaggedPlatforms,
-    ProcessFailedToStart,
-    DockerCommandFailure,
-    DockerPlatformUnavailable,
-    DigestMismatch,
+    RegistryLoginError,
+    DockerCommandError,
+    GetPlatformError,
+    PushError,
     OutputWriteFailure);

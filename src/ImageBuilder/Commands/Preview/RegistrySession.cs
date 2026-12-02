@@ -30,17 +30,16 @@ internal sealed class RegistrySession : IAsyncDisposable
         ILogger logger,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(registry))
+        if (registry is null)
         {
             return new RegistrySession(null, dockerImageBuilder, logger);
         }
 
-        string normalizedRegistry = registry.TrimEnd('/');
         RegistryCredentials? credentials;
         try
         {
             credentials = await credentialsProvider.GetCredentialsAsync(
-                normalizedRegistry,
+                registry,
                 credsHost: null,
                 cancellationToken);
         }
@@ -49,7 +48,7 @@ internal sealed class RegistrySession : IAsyncDisposable
             or RequestFailedException
             or HttpRequestException)
         {
-            return (RegistryLoginError)new RegistryAuthFailure(normalizedRegistry, ex.Message);
+            return (RegistryLoginError)new RegistryAuthFailure(registry, ex.Message);
         }
 
         if (credentials is null)
@@ -58,9 +57,9 @@ internal sealed class RegistrySession : IAsyncDisposable
         }
 
         return await dockerImageBuilder
-            .LoginAsync(normalizedRegistry, credentials, cancellationToken)
+            .LoginAsync(registry, credentials, cancellationToken)
             .MapError(error => (RegistryLoginError)error)
-            .Map(_ => new RegistrySession(normalizedRegistry, dockerImageBuilder, logger));
+            .Map(_ => new RegistrySession(registry, dockerImageBuilder, logger));
     }
 
     public async ValueTask DisposeAsync()

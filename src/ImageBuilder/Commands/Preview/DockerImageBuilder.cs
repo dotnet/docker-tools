@@ -55,13 +55,13 @@ public sealed class DockerImageBuilder(
                 cancellationToken,
                 LogLevel.Debug)
             .MapError(error => (GetPlatformError)error)
-            .Bind(ParsePlatform);
+            .Bind(output => ParsePlatform(output).MapError(error => (GetPlatformError)error));
 
-    private static Result<string, GetPlatformError> ParsePlatform(ProcessTextOutput output)
+    private static Result<string, DockerPlatformUnavailable> ParsePlatform(ProcessTextOutput output)
     {
         string platform = output.StandardOutput.Trim();
         return string.IsNullOrEmpty(platform)
-            ? (GetPlatformError)new DockerPlatformUnavailable()
+            ? new DockerPlatformUnavailable()
             : platform;
     }
 
@@ -137,7 +137,7 @@ public sealed class DockerImageBuilder(
         return step.Tags
             .TraverseAsync(source => PushTagAsync(source, pushRegistry, pushedRepository, cancellationToken))
             .MapError(error => (PushError)error)
-            .Bind(digests => ResolveSingleDigest(step.Key, digests))
+            .Bind(digests => ResolveSingleDigest(step.Key, digests).MapError(error => (PushError)error))
             .Map(digest => new ImageManifest
             {
                 Registry = pushRegistry,
@@ -192,12 +192,12 @@ public sealed class DockerImageBuilder(
         }
     }
 
-    private static Result<string, PushError> ResolveSingleDigest(PlatformKey key, IReadOnlyList<string> digests)
+    private static Result<string, DigestMismatch> ResolveSingleDigest(PlatformKey key, IReadOnlyList<string> digests)
     {
         string[] distinctDigests = digests.Distinct(StringComparer.Ordinal).ToArray();
         return distinctDigests.Length == 1
             ? distinctDigests[0]
-            : (PushError)new DigestMismatch(key, distinctDigests);
+            : new DigestMismatch(key, distinctDigests);
     }
 
     private Task<Result<ProcessTextOutput, DockerCommandError>> RunDockerAsync(

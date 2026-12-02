@@ -36,14 +36,6 @@ public readonly union Result<TValue, TError>(TValue, TError)
             TError error => error,
         };
 
-    public async Task<Result<TNext, TError>> MapAsync<TNext>(Func<TValue, Task<TNext>> map)
-        where TNext : notnull =>
-        this switch
-        {
-            TValue value => await map(value),
-            TError error => error,
-        };
-
     public Result<TValue, TNextError> MapError<TNextError>(Func<TError, TNextError> map)
         where TNextError : notnull =>
         this switch
@@ -70,10 +62,6 @@ public static class ResultExtensions
         public async Task<Result<TNext, TError>> Map<TNext>(Func<TValue, TNext> map)
             where TNext : notnull =>
             (await resultTask).Map(map);
-
-        public async Task<Result<TNext, TError>> MapAsync<TNext>(Func<TValue, Task<TNext>> map)
-            where TNext : notnull =>
-            await (await resultTask).MapAsync(map);
 
         public async Task<Result<TValue, TNextError>> MapError<TNextError>(Func<TError, TNextError> map)
             where TNextError : notnull =>

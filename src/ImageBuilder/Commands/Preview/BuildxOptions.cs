@@ -28,7 +28,8 @@ public sealed record BuildxOptions(
 
     public static readonly Option<PlatformKey[]> KeyOption = new("--key")
     {
-        Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds locally buildable platforms if omitted.",
+        Description = $"(Repeatable) Platform key(s) to build ({PlatformKey.Format}). Run `list` to see available keys."
+            + $" If omitted, all platforms matching the local container runtime's platform will be built.",
         CustomParser = ParsePlatformKeys
     };
 
@@ -69,7 +70,8 @@ public sealed record BuildxOptions(
 
     private static readonly Option<string[]> DockerBuildOption = new("--build-option")
     {
-        Description = "Additional argument to pass directly to docker build. Repeat for multiple arguments and quote values containing spaces.",
+        Description = "(Repeatable) Additional arguments to pass directly to docker build."
+            + " Quote values containing spaces.",
         AllowMultipleArgumentsPerToken = true
     };
 

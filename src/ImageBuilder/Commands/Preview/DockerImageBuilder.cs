@@ -25,7 +25,20 @@ public sealed record DigestLookupFailure(string Reference, string Reason);
 
 public sealed record DigestMismatch(PlatformKey Key, IReadOnlyList<string> Digests);
 
-public readonly union DockerCommandError(ProcessFailedToStart, DockerCommandFailure);
+public readonly union DockerCommandError(ProcessFailedToStart, DockerCommandFailure)
+{
+    public string Format() => this switch
+    {
+        ProcessFailedToStart { Reason: { Length: > 0 } reason } e =>
+            $"Failed to start '{e.FileName} {e.Arguments}': {reason}",
+
+        ProcessFailedToStart e =>
+            $"Failed to start '{e.FileName} {e.Arguments}'.",
+
+        DockerCommandFailure e =>
+            $"Command 'docker {e.Arguments}' exited with exit code {e.Output.ExitStatus.ExitCode}.",
+    };
+}
 
 public readonly union GetPlatformError(DockerCommandError, DockerPlatformUnavailable);
 
@@ -50,12 +63,14 @@ public sealed class DockerImageBuilder(
     public Task<Result<string, GetPlatformError>> GetPlatformAsync(CancellationToken cancellationToken) =>
         // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
         RunDockerAsync(
-                arguments: ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
-                environment: [],
-                cancellationToken,
-                LogLevel.Debug)
-            .MapError(error => (GetPlatformError)error)
-            .Bind(output => ParsePlatform(output).MapError(error => (GetPlatformError)error));
+            arguments: ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
+            environment: [],
+            cancellationToken,
+            LogLevel.Debug)
+        .MapError(error => (GetPlatformError)error)
+        .Bind(output =>
+            ParsePlatform(output)
+            .MapError(error => (GetPlatformError)error));
 
     private static Result<string, DockerPlatformUnavailable> ParsePlatform(ProcessTextOutput output)
     {
@@ -110,21 +125,15 @@ public sealed class DockerImageBuilder(
         string registry,
         RegistryCredentials credentials,
         CancellationToken cancellationToken) =>
-        RunDockerAsync(
+            RunDockerAsync(
                 arguments: ["login", "-u", credentials.Username, "--password-stdin", registry],
                 environment: [],
                 cancellationToken,
                 standardInput: $"{credentials.Password}\n")
             .Map(_ => Unit.Value);
 
-    public Task<Result<Unit, DockerCommandError>> LogoutAsync(
-        string registry,
-        CancellationToken cancellationToken) =>
-        RunDockerAsync(
-                arguments: ["logout", registry],
-                environment: [],
-                cancellationToken)
-            .Map(_ => Unit.Value);
+    public Task<Result<Unit, DockerCommandError>> LogoutAsync(string registry, CancellationToken cancellationToken) =>
+        RunDockerAsync(arguments: ["logout", registry], environment: [], cancellationToken).Map(_ => Unit.Value);
 
     public Task<Result<ImageManifest, PushError>> PushAsync(
         BuildStep step,
@@ -169,7 +178,8 @@ public sealed class DockerImageBuilder(
 
         return pushResult
             .MapError(error => (PushTagError)error)
-            .BindAsync(_ => GetDigestAsync(destinationRef, cancellationToken)
+            .BindAsync(_ =>
+                GetDigestAsync(destinationRef, cancellationToken)
                 .MapError(error => (PushTagError)error));
     }
 

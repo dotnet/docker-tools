@@ -29,7 +29,7 @@ public sealed record BuildxOptions(
     public static readonly Option<PlatformKey[]> KeyOption = new("--key")
     {
         Description = $"Platform key to build ({PlatformKey.Format}). Repeatable; builds locally buildable platforms if omitted.",
-        CustomParser = ParseKeyOption
+        CustomParser = ParsePlatformKeys
     };
 
     private static readonly Option<bool> IncludeDependenciesOption = new("--include-dependencies")
@@ -64,8 +64,8 @@ public sealed record BuildxOptions(
 
     private static readonly Option<Dictionary<string, string>> BuildArgsOption =
         CliHelper.CreateDictionaryOption(
-            "--build-arg",
-            "Build argument to pass to the Dockerfiles (<name>=<value>)");
+            optionName: "--build-arg",
+            description: "Build argument to pass to the Dockerfiles (<name>=<value>)");
 
     private static readonly Option<string[]> DockerBuildOption = new("--build-option")
     {
@@ -74,20 +74,22 @@ public sealed record BuildxOptions(
     };
 
     public static IEnumerable<Argument> GetCliArguments() =>
-        [ManifestArgument];
+    [
+        ManifestArgument
+    ];
 
     public static IEnumerable<Option> GetCliOptions() =>
-        [
-            KeyOption,
-            IncludeDependenciesOption,
-            NoCacheOption,
-            PushOption,
-            RegistryOverrideOption,
-            RepoPrefixOption,
-            OutputOption,
-            BuildArgsOption,
-            DockerBuildOption
-        ];
+    [
+        KeyOption,
+        IncludeDependenciesOption,
+        NoCacheOption,
+        PushOption,
+        RegistryOverrideOption,
+        RepoPrefixOption,
+        OutputOption,
+        BuildArgsOption,
+        DockerBuildOption
+    ];
 
     public static BuildxOptions Parse(ParseResult parseResult) =>
         new(
@@ -100,12 +102,13 @@ public sealed record BuildxOptions(
             RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
             OutputPath: parseResult.GetValue(OutputOption),
             BuildArgs: parseResult.GetValue(BuildArgsOption) ?? [],
-            DockerBuildOptions: (parseResult.GetValue(DockerBuildOption) ?? [])
+            DockerBuildOptions:
+                (parseResult.GetValue(DockerBuildOption) ?? [])
                 .Where(option => !string.IsNullOrWhiteSpace(option))
                 .SelectMany(CommandLineParser.SplitCommandLine)
                 .ToArray());
 
-    private static PlatformKey[] ParseKeyOption(ArgumentResult argumentResult)
+    private static PlatformKey[] ParsePlatformKeys(ArgumentResult argumentResult)
     {
         List<PlatformKey> keys = [];
 

@@ -33,35 +33,19 @@ public class BuildxCommand(
     {
         Result<Dictionary<string, ImageManifest>, BuildxError> result =
             await LoadManifest(options.ManifestPath)
-                .MapError(error => (BuildxError)error)
                 .BindAsync(manifest =>
-                {
-                    string? targetRegistry = GetTargetRegistry(manifest.ManifestFile.Manifest, options.RegistryOverride);
-
-                    return SelectPlatformsAsync(manifest.Graph, options, cancellationToken)
-                        .Bind(platforms => CreateBuildSteps(manifest.ManifestFile, platforms, options.BuildArgs)
-                            .MapError(error => (BuildxError)error))
-                        .BindAsync(steps => options.Push
-                            ? CreatePushTarget(targetRegistry, options.RepoPrefix, steps)
-                                .BindAsync(target =>
-                                    WithRegistrySessionAsync(
-                                        target.Registry,
-                                        () => BuildImagesAsync(steps, options, cancellationToken).MapError(error => (BuildxError)error),
-                                        cancellationToken)
-                                    // Log in again before pushing to refresh any token that may have expired during a long build.
-                                    .BindAsync(_ => WithRegistrySessionAsync(
-                                        target.Registry,
-                                        () => PushImagesAsync(steps, target, cancellationToken).MapError(error => (BuildxError)error),
-                                        cancellationToken)))
-                            : WithRegistrySessionAsync(
-                                targetRegistry,
-                                () => BuildImagesAsync(steps, options, cancellationToken).MapError(error => (BuildxError)error),
-                                cancellationToken))
-                        .Bind(manifests =>
-                            !string.IsNullOrWhiteSpace(options.OutputPath)
-                                ? WriteArtifacts(manifests, options.OutputPath).MapError(error => (BuildxError)error)
-                                : manifests);
-                });
+                    SelectPlatformsAsync(manifest.Graph, options, cancellationToken)
+                    .Bind(platforms => CreateBuildSteps(manifest.ManifestFile, platforms, options.BuildArgs))
+                    .BindAsync(steps => options.Push
+                        ? CreatePushTarget(manifest.ManifestFile.Manifest, options, steps)
+                            .BindAsync(target =>
+                                BuildImagesAsync(manifest.ManifestFile.Manifest, steps, options, cancellationToken)
+                                .BindAsync(_ => PushImagesAsync(steps, target, cancellationToken)))
+                        : BuildImagesAsync(manifest.ManifestFile.Manifest, steps, options, cancellationToken))
+                    .Bind(manifests =>
+                        !string.IsNullOrWhiteSpace(options.OutputPath)
+                            ? WriteArtifacts(manifests, options.OutputPath)
+                            : manifests));
 
         return result switch
         {
@@ -70,7 +54,7 @@ public class BuildxCommand(
         };
     }
 
-    private static Result<ManifestGraph, ManifestLoadFailure> LoadManifest(string manifestPath)
+    private static Result<ManifestGraph, BuildxError> LoadManifest(string manifestPath)
     {
         try
         {
@@ -84,7 +68,7 @@ public class BuildxCommand(
             or JsonException
             or InvalidDataException)
         {
-            return new ManifestLoadFailure(manifestPath, exception.Message);
+            return (BuildxError)new ManifestLoadFailure(manifestPath, exception.Message);
         }
     }
 
@@ -96,7 +80,7 @@ public class BuildxCommand(
         Result<IReadOnlyList<PlatformKey>, BuildxError> targetKeysResult = options.SelectedKeys switch
         {
             [] => await GetLocalPlatformKeysAsync(graph, cancellationToken),
-            _ => ValidateSelectedKeys(graph, options.SelectedKeys).MapError(error => (BuildxError)error),
+            _ => ValidateSelectedKeys(graph, options.SelectedKeys),
         };
 
         return targetKeysResult.Map<IReadOnlyList<PlatformEntry>>(
@@ -105,7 +89,7 @@ public class BuildxCommand(
                 .ToList());
     }
 
-    private static Result<IReadOnlyList<PlatformKey>, UnknownPlatformKeys> ValidateSelectedKeys(
+    private static Result<IReadOnlyList<PlatformKey>, BuildxError> ValidateSelectedKeys(
         DependencyGraph graph,
         PlatformKey[] selectedKeys)
     {
@@ -117,31 +101,24 @@ public class BuildxCommand(
         return unknownKeys switch
         {
             [] => selectedKeys,
-            _ => new UnknownPlatformKeys(unknownKeys),
+            _ => (BuildxError)new UnknownPlatformKeys(unknownKeys),
         };
     }
 
     private static Result<PushTarget, BuildxError> CreatePushTarget(
-        string? targetRegistry,
-        string repoPrefix,
+        Manifest manifest,
+        BuildxOptions options,
         IReadOnlyList<BuildStep> steps) =>
-            GetPushRegistry(targetRegistry)
-            .MapError(error => (BuildxError)error)
+            GetPushRegistry(manifest, options.RegistryOverride)
             .Bind(registry =>
                 EnsurePlatformsHaveTags(steps)
-                .MapError(error => (BuildxError)error)
-                .Map(_ => new PushTarget(registry, repoPrefix)));
+                .Map(_ => new PushTarget(registry, options.RepoPrefix)));
 
     private Task<Result<T, BuildxError>> WithRegistrySessionAsync<T>(
         string? registry,
         Func<Task<Result<T, BuildxError>>> action,
         CancellationToken cancellationToken) where T : notnull =>
-            RegistrySession.LoginAsync(
-                registry,
-                credentialsProvider,
-                dockerImageBuilder,
-                logger,
-                cancellationToken)
+            RegistrySession.LoginAsync(registry, credentialsProvider, dockerImageBuilder, logger, cancellationToken)
             .MapError(error => (BuildxError)error)
             .UsingAsync(_ => action());
 
@@ -154,31 +131,43 @@ public class BuildxCommand(
         return string.IsNullOrWhiteSpace(registry) ? null : registry.TrimEnd('/');
     }
 
-    private Task<Result<Dictionary<string, ImageManifest>, DockerCommandError>> BuildImagesAsync(
+    private Task<Result<Dictionary<string, ImageManifest>, BuildxError>> BuildImagesAsync(
+        Manifest manifest,
         IReadOnlyList<BuildStep> steps,
         BuildxOptions options,
         CancellationToken cancellationToken) =>
-        TraverseByKeyAsync(
-            steps,
-            step => dockerImageBuilder.BuildAsync(step, options.NoCache, options.DockerBuildOptions, cancellationToken));
+        WithRegistrySessionAsync(
+            GetTargetRegistry(manifest, options.RegistryOverride),
+            () => TraverseByKeyAsync(
+                steps,
+                step => dockerImageBuilder
+                    .BuildAsync(step, options.NoCache, options.DockerBuildOptions, cancellationToken)
+                    .MapError(error => (BuildxError)error)),
+            cancellationToken);
 
-    private Task<Result<Dictionary<string, ImageManifest>, PushError>> PushImagesAsync(
+    private Task<Result<Dictionary<string, ImageManifest>, BuildxError>> PushImagesAsync(
         IReadOnlyList<BuildStep> steps,
         PushTarget pushTarget,
         CancellationToken cancellationToken) =>
-        TraverseByKeyAsync(
-            steps,
-            step => dockerImageBuilder.PushAsync(step, pushTarget.Registry, pushTarget.RepoPrefix, cancellationToken));
+        // Log in again before pushing to refresh any token that may have expired during a long build.
+        WithRegistrySessionAsync(
+            pushTarget.Registry,
+            () => TraverseByKeyAsync(
+                steps,
+                step => dockerImageBuilder
+                    .PushAsync(step, pushTarget.Registry, pushTarget.RepoPrefix, cancellationToken)
+                    .MapError(error => (BuildxError)error)),
+            cancellationToken);
 
-    private static Task<Result<Dictionary<string, ImageManifest>, TError>> TraverseByKeyAsync<TError>(
+    private static Task<Result<Dictionary<string, ImageManifest>, BuildxError>> TraverseByKeyAsync(
         IReadOnlyList<BuildStep> steps,
-        Func<BuildStep, Task<Result<ImageManifest, TError>>> action) where TError : notnull =>
+        Func<BuildStep, Task<Result<ImageManifest, BuildxError>>> action) =>
         steps
             .TraverseAsync(step => action(step)
                 .Map(manifest => KeyValuePair.Create(step.Key.ToString(), manifest)))
             .Map(pairs => pairs.ToDictionary());
 
-    private static Result<Unit, UntaggedPlatforms> EnsurePlatformsHaveTags(IReadOnlyList<BuildStep> steps)
+    private static Result<Unit, BuildxError> EnsurePlatformsHaveTags(IReadOnlyList<BuildStep> steps)
     {
         List<PlatformKey> untaggedKeys = steps
             .Where(step => step.Tags.Count == 0)
@@ -188,11 +177,11 @@ public class BuildxCommand(
         return untaggedKeys.Count switch
         {
             0 => Unit.Value,
-            _ => new UntaggedPlatforms(untaggedKeys)
+            _ => (BuildxError)new UntaggedPlatforms(untaggedKeys)
         };
     }
 
-    private static Result<Dictionary<string, ImageManifest>, OutputWriteFailure> WriteArtifacts(
+    private static Result<Dictionary<string, ImageManifest>, BuildxError> WriteArtifacts(
         Dictionary<string, ImageManifest> manifests,
         string outputPath)
     {
@@ -216,14 +205,14 @@ public class BuildxCommand(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new OutputWriteFailure(outputPath, ex.Message);
+            return (BuildxError)new OutputWriteFailure(outputPath, ex.Message);
         }
     }
 
-    private static Result<string, MissingPushRegistry> GetPushRegistry(string? targetRegistry) =>
-        targetRegistry is not null
-            ? targetRegistry
-            : new MissingPushRegistry();
+    private static Result<string, BuildxError> GetPushRegistry(Manifest manifest, string? registryOverride) =>
+        GetTargetRegistry(manifest, registryOverride) is { } registry
+            ? registry
+            : (BuildxError)new MissingPushRegistry();
 
     private Task<Result<IReadOnlyList<PlatformKey>, BuildxError>> GetLocalPlatformKeysAsync(
         DependencyGraph graph,
@@ -231,11 +220,9 @@ public class BuildxCommand(
             dockerImageBuilder
             .GetPlatformAsync(cancellationToken)
             .MapError(error => (BuildxError)error)
-            .Bind(localPlatform =>
-                MatchLocalPlatformKeys(graph, localPlatform)
-                .MapError(error => (BuildxError)error));
+            .Bind(localPlatform => MatchLocalPlatformKeys(graph, localPlatform));
 
-    private static Result<IReadOnlyList<PlatformKey>, NoMatchingLocalPlatform> MatchLocalPlatformKeys(
+    private static Result<IReadOnlyList<PlatformKey>, BuildxError> MatchLocalPlatformKeys(
         DependencyGraph graph,
         string localPlatform)
     {
@@ -253,10 +240,10 @@ public class BuildxCommand(
 
         return matchingKeys.Count > 0
             ? matchingKeys
-            : new NoMatchingLocalPlatform(localPlatform);
+            : (BuildxError)new NoMatchingLocalPlatform(localPlatform);
     }
 
-    private static Result<IReadOnlyList<BuildStep>, MissingDockerfiles> CreateBuildSteps(
+    private static Result<IReadOnlyList<BuildStep>, BuildxError> CreateBuildSteps(
         ManifestFile manifestFile,
         IReadOnlyList<PlatformEntry> platforms,
         IReadOnlyDictionary<string, string> cliBuildArgs)
@@ -289,7 +276,7 @@ public class BuildxCommand(
         }
 
         return missing.Count > 0
-            ? new MissingDockerfiles(missing)
+            ? (BuildxError)new MissingDockerfiles(missing)
             : steps;
     }
 
@@ -300,7 +287,7 @@ public class BuildxCommand(
         return 1;
     }
 
-    internal static string FormatError(BuildxError error) => error switch
+    private static string FormatError(BuildxError error) => error switch
     {
         ManifestLoadFailure e => $"Failed to load manifest '{e.Path}': {e.Reason}",
 
@@ -330,7 +317,7 @@ public class BuildxCommand(
             """,
 
         RegistryLoginError e => FormatError(e),
-        DockerCommandError e => FormatError(e),
+        DockerCommandError e => e.Format(),
         GetPlatformError e => FormatError(e),
         PushError e => FormatError(e),
         OutputWriteFailure e => $"Failed to write artifact details to '{e.Path}': {e.Reason}",
@@ -339,12 +326,12 @@ public class BuildxCommand(
     private static string FormatError(RegistryLoginError error) => error switch
     {
         RegistryAuthFailure e => $"Failed to authenticate with registry '{e.Registry}': {e.Reason}",
-        DockerCommandError e => FormatError(e),
+        DockerCommandError e => e.Format(),
     };
 
     private static string FormatError(GetPlatformError error) => error switch
     {
-        DockerCommandError e => FormatError(e),
+        DockerCommandError e => e.Format(),
         DockerPlatformUnavailable => "Failed to determine local Docker platform.",
     };
 
@@ -358,20 +345,8 @@ public class BuildxCommand(
 
     private static string FormatError(PushTagError error) => error switch
     {
-        DockerCommandError e => FormatError(e),
+        DockerCommandError e => e.Format(),
         DigestLookupFailure e => $"Failed to resolve pushed digest for '{e.Reference}': {e.Reason}",
-    };
-
-    internal static string FormatError(DockerCommandError error) => error switch
-    {
-        ProcessFailedToStart { Reason: { Length: > 0 } reason } e =>
-            $"Failed to start '{e.FileName} {e.Arguments}': {reason}",
-
-        ProcessFailedToStart e =>
-            $"Failed to start '{e.FileName} {e.Arguments}'.",
-
-        DockerCommandFailure e =>
-            $"Command 'docker {e.Arguments}' exited with exit code {e.Output.ExitStatus.ExitCode}.",
     };
 
     private sealed record ManifestGraph(ManifestFile ManifestFile, DependencyGraph Graph);

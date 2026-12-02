@@ -38,10 +38,7 @@ internal sealed class RegistrySession : IAsyncDisposable
         RegistryCredentials? credentials;
         try
         {
-            credentials = await credentialsProvider.GetCredentialsAsync(
-                registry,
-                credsHost: null,
-                cancellationToken);
+            credentials = await credentialsProvider.GetCredentialsAsync(registry, credsHost: null, cancellationToken);
         }
         catch (Exception ex) when (
             ex is AuthenticationFailedException
@@ -72,13 +69,11 @@ internal sealed class RegistrySession : IAsyncDisposable
             return;
         }
 
-        Result<Unit, DockerCommandError> logoutResult = await _dockerImageBuilder
-            .LogoutAsync(registry, CancellationToken.None);
+        Result<Unit, DockerCommandError> logoutResult = await _dockerImageBuilder.LogoutAsync(registry, default);
 
         if (logoutResult is DockerCommandError logoutError)
         {
-            string message = BuildxCommand.FormatError(logoutError);
-            _logger.LogWarning("Failed to log out of registry '{Registry}': {Error}", registry, message);
+            _logger.LogWarning("Failed to log out of registry '{Registry}': {Error}", registry, logoutError.Format());
         }
     }
 }

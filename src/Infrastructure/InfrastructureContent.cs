@@ -61,7 +61,7 @@ public static class InfrastructureContent
 
     private static Dictionary<string, string> BuildIndex()
     {
-        Dictionary<string, string> resourceNamesByPath = new(StringComparer.Ordinal);
+        Dictionary<string, string> resourceNamesByPath = [with(StringComparer.Ordinal)];
 
         // GetManifestResourceNames/GetManifestResourceStream are part of the AOT/trim-safe reflection subset
         // (embedded resources are preserved by the trimmer), so this is intentionally AOT compatible. Don't

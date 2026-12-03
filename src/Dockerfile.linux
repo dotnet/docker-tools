@@ -3,7 +3,7 @@
 #     docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v <local path to build>:/repo -w /repo image-builder <image-build args>
 
 # build Microsoft.DotNet.ImageBuilder
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0-azurelinux3.0 AS build-env
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0-azurelinux3.0 AS build-env
 ARG TARGETARCH
 
 # download root CA certificates for signature verification
@@ -17,7 +17,7 @@ RUN mkdir -p notation-trust/certs/test notation-trust/certs/supplychain \
 WORKDIR /image-builder
 
 # restore packages before copying entire source - provides optimizations when rebuilding
-COPY NuGet.config Directory.Packages.props ./
+COPY NuGet.config Directory.Build.props Directory.Build.targets Directory.Packages.props ./
 COPY ImageBuilder/Microsoft.DotNet.ImageBuilder.csproj ./ImageBuilder/
 COPY ImageBuilder.Models/Microsoft.DotNet.ImageBuilder.Models.csproj ./ImageBuilder.Models/
 COPY GitAutomation/Microsoft.DotNet.GitAutomation.csproj ./GitAutomation/
@@ -33,7 +33,7 @@ RUN dotnet publish -r linux-$TARGETARCH ./ImageBuilder/Microsoft.DotNet.ImageBui
 
 
 # build runtime image
-FROM mcr.microsoft.com/dotnet/runtime:10.0-azurelinux3.0
+FROM mcr.microsoft.com/dotnet/runtime:11.0-azurelinux3.0
 
 # install tooling
 RUN tdnf install -y \

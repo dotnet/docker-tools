@@ -18,7 +18,6 @@ updates:
           # Keep up to date with groups in src/Directory.Packages.props
           - "Microsoft.Extensions.Configuration"
           - "Microsoft.Extensions.DependencyInjection"
-          - "Microsoft.Extensions.DependencyInjection.Abstractions"
           - "Microsoft.Extensions.Hosting"
           - "Microsoft.Extensions.Http"
           - "Microsoft.Extensions.Logging"

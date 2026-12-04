@@ -16,9 +16,10 @@ public static class ManifestSerializer
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         WriteIndented = true,
+        Converters = { new PlatformKeyJsonConverter() },
     };
 
-    public static Manifest Load(string filePath)
+    public static ManifestFile Load(string filePath)
     {
         string json = File.ReadAllText(filePath);
         Manifest manifest = JsonSerializer.Deserialize<Manifest>(json, JsonOptions)
@@ -31,7 +32,7 @@ public static class ManifestSerializer
                 $"{filePath} has {errors.Count} error(s):{Environment.NewLine}{string.Join(Environment.NewLine, errors)}");
         }
 
-        return manifest;
+        return new ManifestFile(filePath, manifest);
     }
 
     public static string Serialize(Manifest manifest) => JsonSerializer.Serialize(manifest, JsonOptions);

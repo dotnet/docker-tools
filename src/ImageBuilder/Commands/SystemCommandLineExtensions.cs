@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Collections.Generic;
 using System.CommandLine;
 using System.CommandLine.Parsing;
 
@@ -15,19 +16,30 @@ public static class SystemCommandLineExtensions
     /// </summary>
     public static void AddOptions(this Command command, Options options)
     {
-        foreach (Argument argument in options.GetCliArguments())
-        {
-            command.Add(argument);
-        }
-
-        foreach (Option option in options.GetCliOptions())
-        {
-            command.Add(option);
-        }
+        command.AddOptions(options.GetCliArguments(), options.GetCliOptions());
 
         foreach (Action<CommandResult> validator in options.GetValidators())
         {
             command.Validators.Add(validator);
+        }
+    }
+
+    /// <summary>
+    /// Adds the given arguments and options to the command.
+    /// </summary>
+    public static void AddOptions(
+        this Command command,
+        IEnumerable<Argument> arguments,
+        IEnumerable<Option> options)
+    {
+        foreach (Argument argument in arguments)
+        {
+            command.Add(argument);
+        }
+
+        foreach (Option option in options)
+        {
+            command.Add(option);
         }
     }
 

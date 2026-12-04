@@ -31,7 +31,7 @@ public sealed class ImageArtifactDetailsMergeTests
     // manifests.
     private static readonly Gen<ImageArtifactDetails> GenValidImageArtifactDetails =
         from manifests in Gen.Dictionary(GenKey, GenImageManifest)[0, 5]
-        let manifestDigests = manifests.Values.Select(manifest => manifest.Digest).ToArray()
+        let manifestDigests = manifests.Values.Select(manifest => manifest.Digest).OfType<string>().ToArray()
         from indexes in Gen.Dictionary(GenKey, GenImageIndex(manifestDigests))[0, 3]
         select new ImageArtifactDetails { Manifests = manifests, Indexes = indexes };
 

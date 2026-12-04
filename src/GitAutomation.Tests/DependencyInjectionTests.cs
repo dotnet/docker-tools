@@ -1,6 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Diagnostics;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.GitAutomation.AzureDevOps;
 using Microsoft.DotNet.GitAutomation.GitHub;
 using Microsoft.Extensions.DependencyInjection;
@@ -119,13 +121,16 @@ public sealed class DependencyInjectionTests
 
     private sealed class StubProcessRunner : IProcessRunner
     {
-        public Task<ProcessResult> RunAsync(
-            string? workingDirectory,
+        public Task<Result<ProcessTextOutput, ProcessFailedToStart>> RunAsync(
             string fileName,
             IEnumerable<string> arguments,
-            IReadOnlyDictionary<string, string>? environment,
-            CancellationToken cancellationToken) =>
-            Task.FromResult(new ProcessResult(0, string.Empty, string.Empty));
+            string? workingDirectory = null,
+            IReadOnlyDictionary<string, string>? environment = null,
+            string? standardInput = null,
+            Action<ProcessOutputLine>? onOutputLine = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<Result<ProcessTextOutput, ProcessFailedToStart>>(
+                new ProcessTextOutput(new ProcessExitStatus(0, canceled: false, signal: null), string.Empty, string.Empty, 0));
     }
 
     private sealed class StubGitHubAccessProvider : IGitHubAccessProvider

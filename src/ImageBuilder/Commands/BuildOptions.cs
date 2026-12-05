@@ -17,6 +17,7 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
     public bool IsPushEnabled { get; set; }
     public bool IsRetryEnabled { get; set; }
     public bool IsSkipPullingEnabled { get; set; }
+    public bool IsPullParentsFromOtherLegsEnabled { get; set; }
     public string? ImageInfoOutputPath { get; set; }
     public string? ImageInfoSourcePath { get; set; }
     public string? SourceRepoUrl { get; set; }
@@ -46,6 +47,12 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
     private static readonly Option<bool> SkipPullingOption = new("--skip-pulling")
     {
         Description = "Skip explicitly pulling the base images of the Dockerfiles"
+    };
+
+    private static readonly Option<bool> PullParentsFromOtherLegsOption = new("--pull-parents-from-other-legs")
+    {
+        Description = "Pull the internal base images that aren't built by this invocation from the build registry, " +
+            "where an earlier leg of a split dependency graph pushed them"
     };
 
     private static readonly Option<string?> ImageInfoOutputPathOption = new("--image-info-output-path")
@@ -110,6 +117,7 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
         PushOption,
         RetryOption,
         SkipPullingOption,
+        PullParentsFromOtherLegsOption,
         ImageInfoOutputPathOption,
         ImageInfoSourcePathOption,
         SourceRepoOption,
@@ -140,6 +148,7 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
         IsPushEnabled = result.GetValue(PushOption);
         IsRetryEnabled = result.GetValue(RetryOption);
         IsSkipPullingEnabled = result.GetValue(SkipPullingOption);
+        IsPullParentsFromOtherLegsEnabled = result.GetValue(PullParentsFromOtherLegsOption);
         ImageInfoOutputPath = result.GetValue(ImageInfoOutputPathOption);
         ImageInfoSourcePath = result.GetValue(ImageInfoSourcePathOption);
         SourceRepoUrl = result.GetValue(SourceRepoOption);

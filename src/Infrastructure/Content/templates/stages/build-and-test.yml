@@ -3,6 +3,9 @@ parameters:
   testMatrixType: platformVersionedOs
   buildMatrixCustomBuildLegGroupArgs: ""
   testMatrixCustomBuildLegGroupArgs: ""
+  # Build the parents of each Linux dependency graph in one job and each leaf image in its own job that waits for it.
+  # Leaf jobs pull their parents from the build registry.
+  splitDependencyGraph: false
   # Custom steps to set up ImageBuilder instead of pulling from MCR (e.g., bootstrap from source).
   # Runs before ImageBuilder pull. If non-empty, skips the default ImageBuilder pull.
   customInitSteps: []
@@ -98,6 +101,7 @@ stages:
       name: GenerateBuildMatrix
       pool: ${{ parameters.linuxAmd64Pool }}
       customBuildLegGroupArgs: ${{ parameters.buildMatrixCustomBuildLegGroupArgs }}
+      splitDependencyGraph: ${{ parameters.splitDependencyGraph }}
       internalProjectName: ${{ parameters.internalProjectName }}
       noCache: ${{ parameters.noCache }}
       publishConfig: ${{ parameters.publishConfig }}
@@ -121,6 +125,24 @@ stages:
       internalProjectName: ${{ parameters.internalProjectName }}
       publicProjectName: ${{ parameters.publicProjectName }}
       storageAccountServiceConnection: ${{ parameters.storageAccountServiceConnection }}
+  - ${{ if eq(parameters.splitDependencyGraph, true) }}:
+    - template: /eng/docker-tools/templates/jobs/build-images.yml@self
+      parameters:
+        name: Linux_amd64_Dependent
+        pool: ${{ parameters.linuxAmd64Pool }}
+        matrix: dependencies.GenerateBuildMatrix.outputs['matrix.LinuxAmd64Dependent']
+        dockerClientOS: linux
+        buildJobTimeout: ${{ parameters.linuxAmdBuildJobTimeout }}
+        versionsRepoRef: ${{ parameters.versionsRepoRef }}
+        customInitSteps: ${{ parameters.customInitSteps }}
+        customBuildInitSteps: ${{ parameters.customBuildInitSteps }}
+        customPreImageBuilderBuildSteps: ${{ parameters.customPreImageBuilderBuildSteps }}
+        noCache: ${{ parameters.noCache }}
+        publishConfig: ${{ parameters.publishConfig }}
+        internalProjectName: ${{ parameters.internalProjectName }}
+        publicProjectName: ${{ parameters.publicProjectName }}
+        storageAccountServiceConnection: ${{ parameters.storageAccountServiceConnection }}
+        dependsOnBuildJob: Linux_amd64
   - template: /eng/docker-tools/templates/jobs/build-images.yml@self
     parameters:
       name: Linux_arm64
@@ -137,6 +159,24 @@ stages:
       internalProjectName: ${{ parameters.internalProjectName }}
       publicProjectName: ${{ parameters.publicProjectName }}
       storageAccountServiceConnection: ${{ parameters.storageAccountServiceConnection }}
+  - ${{ if eq(parameters.splitDependencyGraph, true) }}:
+    - template: /eng/docker-tools/templates/jobs/build-images.yml@self
+      parameters:
+        name: Linux_arm64_Dependent
+        pool: ${{ parameters.linuxArm64Pool }}
+        matrix: dependencies.GenerateBuildMatrix.outputs['matrix.LinuxArm64Dependent']
+        dockerClientOS: linux
+        buildJobTimeout: ${{ parameters.linuxArmBuildJobTimeout }}
+        versionsRepoRef: ${{ parameters.versionsRepoRef }}
+        customInitSteps: ${{ parameters.customInitSteps }}
+        customBuildInitSteps: ${{ parameters.customBuildInitSteps }}
+        customPreImageBuilderBuildSteps: ${{ parameters.customPreImageBuilderBuildSteps }}
+        noCache: ${{ parameters.noCache }}
+        publishConfig: ${{ parameters.publishConfig }}
+        internalProjectName: ${{ parameters.internalProjectName }}
+        publicProjectName: ${{ parameters.publicProjectName }}
+        storageAccountServiceConnection: ${{ parameters.storageAccountServiceConnection }}
+        dependsOnBuildJob: Linux_arm64
   - template: /eng/docker-tools/templates/jobs/build-images.yml@self
     parameters:
       name: Linux_arm32
@@ -153,6 +193,24 @@ stages:
       internalProjectName: ${{ parameters.internalProjectName }}
       publicProjectName: ${{ parameters.publicProjectName }}
       storageAccountServiceConnection: ${{ parameters.storageAccountServiceConnection }}
+  - ${{ if eq(parameters.splitDependencyGraph, true) }}:
+    - template: /eng/docker-tools/templates/jobs/build-images.yml@self
+      parameters:
+        name: Linux_arm32_Dependent
+        pool: ${{ parameters.linuxArm32Pool }}
+        matrix: dependencies.GenerateBuildMatrix.outputs['matrix.LinuxArm32Dependent']
+        dockerClientOS: linux
+        buildJobTimeout: ${{ parameters.linuxArmBuildJobTimeout }}
+        versionsRepoRef: ${{ parameters.versionsRepoRef }}
+        customInitSteps: ${{ parameters.customInitSteps }}
+        customBuildInitSteps: ${{ parameters.customBuildInitSteps }}
+        customPreImageBuilderBuildSteps: ${{ parameters.customPreImageBuilderBuildSteps }}
+        noCache: ${{ parameters.noCache }}
+        publishConfig: ${{ parameters.publishConfig }}
+        internalProjectName: ${{ parameters.internalProjectName }}
+        publicProjectName: ${{ parameters.publicProjectName }}
+        storageAccountServiceConnection: ${{ parameters.storageAccountServiceConnection }}
+        dependsOnBuildJob: Linux_arm32
   - template: /eng/docker-tools/templates/jobs/build-images.yml@self
     parameters:
       name: Windows1809_amd64

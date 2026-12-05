@@ -18,14 +18,22 @@ parameters:
   internalProjectName: null
   publicProjectName: null
   storageAccountServiceConnection: null
+  # Name of a build job whose images this job's matrix depends on (split dependency graph matrices). The job
+  # waits for it and only runs if it succeeded.
+  dependsOnBuildJob: ""
 
 jobs:
 - job: ${{ parameters.name }}
-  condition: and(${{ parameters.matrix }}, not(canceled()), in(dependencies.PreBuildValidation.result, 'Succeeded', 'SucceededWithIssues', 'Skipped'))
+  ${{ if eq(parameters.dependsOnBuildJob, '') }}:
+    condition: and(${{ parameters.matrix }}, not(canceled()), in(dependencies.PreBuildValidation.result, 'Succeeded', 'SucceededWithIssues', 'Skipped'))
+  ${{ else }}:
+    condition: and(${{ parameters.matrix }}, not(canceled()), in(dependencies.PreBuildValidation.result, 'Succeeded', 'SucceededWithIssues', 'Skipped'), in(dependencies.${{ parameters.dependsOnBuildJob }}.result, 'Succeeded', 'SucceededWithIssues'))
   dependsOn:
   - PreBuildValidation
   - CopyBaseImages
   - GenerateBuildMatrix
+  - ${{ if ne(parameters.dependsOnBuildJob, '') }}:
+    - ${{ parameters.dependsOnBuildJob }}
   pool: ${{ parameters.pool }}
   strategy:
     matrix: $[ ${{ parameters.matrix }} ]
@@ -79,6 +87,10 @@ jobs:
       # If the pipeline isn't configured to disable the cache and a build variable hasn't been set to disable the cache
       if ("$(pipelineDisabledCache)" -ne "true" -and "${{ parameters.noCache }}" -ne "true") {
         $imageBuilderBuildArgs = "$imageBuilderBuildArgs --image-info-source-path $(versionsBasePath)$(imageInfoVersionsPath)"
+      }
+
+      if ("${{ parameters.dependsOnBuildJob }}" -ne "") {
+        $imageBuilderBuildArgs = "$imageBuilderBuildArgs --pull-parents-from-other-legs"
       }
 
       echo "imageBuilderBuildArgs: $imageBuilderBuildArgs"

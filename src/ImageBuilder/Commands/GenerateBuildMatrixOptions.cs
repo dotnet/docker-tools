@@ -19,6 +19,7 @@ public class GenerateBuildMatrixOptions : ManifestOptions, IFilterableOptions
     public string? SourceRepoUrl { get; set; }
     public RegistryCredentialsOptions CredentialsOptions { get; set; } = new();
     public bool TrimCachedImages { get; set; }
+    public bool SplitDependencyGraph { get; set; }
 
     private const MatrixType DefaultMatrixType = MatrixType.PlatformDependencyGraph;
 
@@ -68,6 +69,13 @@ public class GenerateBuildMatrixOptions : ManifestOptions, IFilterableOptions
         Description = "Whether to trim cached images from the set of paths"
     };
 
+    private static readonly Option<bool> SplitDependencyGraphOption = new("--split-dependency-graph")
+    {
+        Description = "Build the parent images of a dependency graph in one leg and each leaf image in its own leg of a " +
+            "separate '<matrix>Dependent' matrix (platformDependencyGraph only). Dependent legs pull their parents from " +
+            "the build registry, so the parent legs must push."
+    };
+
     public override IEnumerable<Option> GetCliOptions() =>
     [
         ..base.GetCliOptions(),
@@ -82,6 +90,7 @@ public class GenerateBuildMatrixOptions : ManifestOptions, IFilterableOptions
         SourceRepoPrefixOption,
         SourceRepoOption,
         TrimCachedImagesOption,
+        SplitDependencyGraphOption,
     ];
 
     public override IEnumerable<Argument> GetCliArguments() =>
@@ -106,5 +115,6 @@ public class GenerateBuildMatrixOptions : ManifestOptions, IFilterableOptions
         SourceRepoPrefix = result.GetValue(SourceRepoPrefixOption);
         SourceRepoUrl = result.GetValue(SourceRepoOption);
         TrimCachedImages = result.GetValue(TrimCachedImagesOption);
+        SplitDependencyGraph = result.GetValue(SplitDependencyGraphOption);
     }
 }

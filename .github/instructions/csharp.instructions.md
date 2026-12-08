@@ -4,54 +4,63 @@ applyTo: "**/*.cs"
 
 # C# guidance for ImageBuilder
 
-## Style anchors
+## Code organization
 
-The codebase mixes old and modern styles. For new or modified code, use these files as style
-anchors rather than copying patterns from nearby legacy code.
+Ensure each thing is computed in one place only.
+This doesn't mean DRY or zero duplication - what it does mean is:
 
-Type of code | Good examples
------------- | -------------
-Command | `src/ImageBuilder/Commands/Signing/SignImagesCommand.cs`, `src/ImageBuilder/Commands/Signing/SignImagesOptions.cs`
-Service | `src/ImageBuilder/Oras/IOrasService.cs`, `src/ImageBuilder/Oras/OrasDotNetService.cs`
-Configuration | `src/ImageBuilder/Configuration/RegistryAuthentication.cs`, `src/ImageBuilder/Configuration/PublishConfiguration.cs`
-Data type | `src/ImageBuilder/Signing/ImageSigningRequest.cs`
+- Do not duplicate core business logic across multiple callers or modules.
+  This is a sign of a poor abstraction.
+  Push the logic down in the stack to make other layers impossible to get wrong.
+- Allow duplication of methods, CLI commands, etc. that just incidentally happen to share similar structures.
 
-Prefer simple, direct code. Add helper layers, pass-through methods, factories, or interfaces
-only when they remove real complexity.
+## Coding style
 
-## Commands and inputs
+- Never use the null-forgiving operator.
+- Do not overly nest method and constructor calls.
+- Do not use optional method parameters, because this encourages tacking on extra parameters to existing methods instead of re-thinking abstractions.
+- Accept and pass `CancellationToken`s through all async methods.
 
-Expose ImageBuilder functionality through commands. Command classes have one
-`ExecuteAsync()` method. A command with several distinct modes can instead implement
-`ICommand` directly and build subcommands with `CommandAction.Create`, sharing code as private
-methods (see `AttachLifecycleMetadataCommand`).
+## Naming
 
-- Use types in `Microsoft.DotNet.ImageBuilder.Configuration`, populated by
-  `appsettings.json`, for strongly typed values that stay constant across invocations of the
-  same pipeline.
-- Define CLI arguments in options classes for values that can vary by invocation, such as
-  paths, switches, prefixes, filters, and timestamps.
-- Some legacy commands use CLI arguments for configuration values. Migrate them only when
-  that work is in scope.
+Parts of speech must be unambiguous:
 
-## Services
+- Method names must start with verbs.
+- Type names must never read like verbs or actions.
+- Booleans:
+  - May use common prefixes: `is`, `has`, `are`, `can`, `allows`, `supports`
+  - Must be affirmative (avoid double negatives).
+- Plural type names are reserved for types that hold a collection.
 
-Commands own orchestration and make the control flow visible. Services encapsulate bounded
-implementation details behind narrow, domain-based APIs; they should not hide the command's
-workflow. Give services predictable behavior, observability, runtime characteristics, and
-failure modes. Use idiomatic .NET patterns.
+Vague / catch-all names are not allowed. Avoid:
 
-## Logging
+- Single letter variable names (except for iterator variables or in very short lambda expressions)
+- Class names ending with `Helper`
+- Method names starting with `Resolve` (use a more descriptive verb)
 
-Follow best practices for Microsoft.Extensions.Logging: use message templates with named
-properties instead of interpolation when logging data. Keep info-level logs low-noise and
-put infrastructure details such as HTTP request logs at debug (or lower) level.
+### Be precise
 
-## Data types
+Symbol kind | Vague name | Better name | Reasoning
+--- | --- | --- | ---
+Method | `FindFiles` | `FindJsonFiles` | What kind of files?
+Local variable | `staged` | `stagedImageIndex` | "staged", a past participle, could be interpreted as a verb (boolean) or a noun (object). The clearer version of the name clearly indicates the type and important attributes about the variable as well.
 
-Define new data types used by commands and services as immutable snapshots. Choose an
-appropriate immutable representation, such as a record, readonly record struct, or class with
-get-only properties. Prefer LINQ expressions when they keep transformations clear.
+- Do not abbreviate domain nouns.
+  - For example, `PendingImageIndex` is better than `PendingIndex` if it's related to a type called `ImageIndex`.
+- When calling a method or constructor that contains two or more parameters of the same type, disambiguate them using argument names.
+  This prevents unintended bugs in callers when renaming or reordering parameters.
 
-Manifest schema models under `src/ImageBuilder.Models` are an exception: they must remain
-mutable classes for JSON and schema compatibility.
+### Conventions
+
+Symbol kind | Naming pattern | Use for
+--- | --- | ---
+Method | `Create` | Static factory methods (prefer constructors where possible).
+Method | `.*Async` | All `async` methods or methods returning `Task<>`.
+Type | `.*Command` | CLI commands.
+
+Special rules for string parameter and variable names:
+
+String value contains | Variable name must match
+--- | ---
+File path | `.*FilePath`
+Directory path | `.*DirectoryPath`

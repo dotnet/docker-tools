@@ -9,7 +9,7 @@ using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public class TreeCommand(TextWriter output) : ICommand
+internal sealed class TreeCommand(TextWriter output) : ICommand
 {
     private static readonly Argument<string> ManifestArgument = new("Manifest")
     {
@@ -31,11 +31,33 @@ public class TreeCommand(TextWriter output) : ICommand
 
             ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
             DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
-            IEnumerable<PlatformKey> rootKeys = graph.GetRoots();
 
-            _output.WriteTree(rootKeys, platformKey => graph.Dependents[platformKey]);
+            WriteTree(graph);
         });
 
         return command;
+    }
+
+    private void WriteTree(DependencyGraph graph)
+    {
+        foreach (PlatformKey rootKey in graph.GetRoots())
+        {
+            _output.WriteLine(rootKey);
+            WriteDependents(rootKey, indent: "");
+        }
+
+        void WriteDependents(PlatformKey platformKey, string indent)
+        {
+            IReadOnlyList<PlatformKey> dependents = graph.Dependents[platformKey];
+            for (int i = 0; i < dependents.Count; i++)
+            {
+                bool isLast = i == dependents.Count - 1;
+                string branch = isLast ? "└── " : "├── ";
+                string childIndent = isLast ? "    " : "│   ";
+
+                _output.WriteLine($"{indent}{branch}{dependents[i]}");
+                WriteDependents(dependents[i], indent + childIndent);
+            }
+        }
     }
 }

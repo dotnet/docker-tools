@@ -2,7 +2,6 @@
 
   <PropertyGroup Label="Project Settings">
     <TargetFramework>net11.0</TargetFramework>
-    <LangVersion>15</LangVersion>
     <RootNamespace>Microsoft.DotNet.DockerTools.Common</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

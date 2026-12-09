@@ -35,10 +35,12 @@ internal sealed class BuildxCommand(
         IReadOnlyList<BuildStep> buildSteps =
             CreateBuildSteps(manifestFile, platformEntries, options.BuildArgs);
 
+        string? registry = manifestFile.Manifest.GetRegistry(options.RegistryOverride);
+
         RegistryTarget? pushTarget = null;
         if (options.Push)
         {
-            string pushRegistry = manifestFile.Manifest.GetRegistry(options.RegistryOverride)
+            string pushRegistry = registry
                 ?? throw new InvalidOperationException("No target registry is set."
                     + $" Specify {BuildxOptions.RegistryOverrideOption.Name} or set 'registry' in the manifest.");
 
@@ -47,7 +49,7 @@ internal sealed class BuildxCommand(
         }
 
         Dictionary<string, ImageManifest> imageManifests =
-            await BuildImagesAsync(manifestFile.Manifest, buildSteps, options, cancellationToken);
+            await BuildImagesAsync(registry, buildSteps, options, cancellationToken);
 
         if (pushTarget is not null)
         {
@@ -69,7 +71,7 @@ internal sealed class BuildxCommand(
         IReadOnlyList<PlatformKey> targetKeys = options.SelectedPlatformKeys switch
         {
             [] => await GetAllKeysThatCanBuildLocallyAsync(graph, cancellationToken),
-            _ => EnsureKeysAreInGraph(graph, options.SelectedPlatformKeys),
+            _ => options.SelectedPlatformKeys,
         };
 
         return graph
@@ -78,32 +80,12 @@ internal sealed class BuildxCommand(
             .ToList();
     }
 
-    private static PlatformKey[] EnsureKeysAreInGraph(DependencyGraph graph, PlatformKey[] selectedPlatformKeys)
-    {
-        PlatformKey[] unknownKeys = selectedPlatformKeys
-            .Where(key => !graph.Platforms.ContainsKey(key))
-            .Distinct()
-            .ToArray();
-
-        if (unknownKeys.Length > 0)
-        {
-            throw new InvalidOperationException($"""
-                Unknown platform key(s):
-                {string.Join(Environment.NewLine, unknownKeys.Select(key =>
-                    $"Platform '{key}' is not in the manifest."))}
-                """);
-        }
-
-        return selectedPlatformKeys;
-    }
-
     private async Task<Dictionary<string, ImageManifest>> BuildImagesAsync(
-        Manifest manifest,
+        string? registry,
         IReadOnlyList<BuildStep> buildSteps,
         BuildxOptions options,
         CancellationToken cancellationToken)
     {
-        string? registry = manifest.GetRegistry(options.RegistryOverride);
         await using IAsyncDisposable _ = await registryAuthenticator.LoginAsync(registry, cancellationToken);
 
         return await buildSteps

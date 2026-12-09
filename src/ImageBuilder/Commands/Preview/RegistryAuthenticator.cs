@@ -17,45 +17,27 @@ internal sealed class RegistryAuthenticator(
     {
         if (registry is null)
         {
-            return new LoginLease(null, dockerCli, logger);
+            return NoLogin.Instance;
         }
 
-        RegistryCredentials? credentials;
-        try
-        {
-            credentials = await credentialsProvider.GetCredentialsAsync(
-                registry: registry,
-                credsHost: null,
-                cancellationToken: cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            throw new InvalidOperationException($"Failed to authenticate with registry '{registry}': {ex.Message}", ex);
-        }
+        RegistryCredentials? credentials = await credentialsProvider.GetCredentialsAsync(
+            registry: registry,
+            credsHost: null,
+            cancellationToken: cancellationToken);
 
         if (credentials is null)
         {
-            return new LoginLease(null, dockerCli, logger);
+            return NoLogin.Instance;
         }
 
         await dockerCli.LoginAsync(registry, credentials, cancellationToken);
         return new LoginLease(registry, dockerCli, logger);
     }
 
-    private sealed class LoginLease(string? loggedInRegistry, DockerCli dockerCli, ILogger logger) : IAsyncDisposable
+    private sealed class LoginLease(string registry, DockerCli dockerCli, ILogger logger) : IAsyncDisposable
     {
-        private string? _loggedInRegistry = loggedInRegistry;
-
         public async ValueTask DisposeAsync()
         {
-            string? registry = _loggedInRegistry;
-            _loggedInRegistry = null;
-
-            if (registry is null)
-            {
-                return;
-            }
-
             try
             {
                 await dockerCli.LogoutAsync(registry, CancellationToken.None);
@@ -65,5 +47,12 @@ internal sealed class RegistryAuthenticator(
                 logger.LogWarning(ex, "Failed to log out of registry '{Registry}'.", registry);
             }
         }
+    }
+
+    private sealed class NoLogin : IAsyncDisposable
+    {
+        public static NoLogin Instance { get; } = new();
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

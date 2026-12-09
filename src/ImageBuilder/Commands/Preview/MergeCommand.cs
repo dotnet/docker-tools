@@ -1,9 +1,11 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System;
 using System.Collections.Generic;
 using System.CommandLine;
 using System.IO;
+using System.Linq;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
@@ -44,8 +46,17 @@ internal sealed class MergeCommand(TextWriter output) : ICommand
 
     private void Execute(string inputDirectoryPath, string outputFilePath)
     {
-        IReadOnlyList<string> inputFilePaths = ImageArtifactDetailsIO.FindJsonFiles(inputDirectoryPath);
-        IReadOnlyList<ImageArtifactDetails> artifactDetails = ImageArtifactDetailsIO.LoadFiles(inputFilePaths);
+        string fullInputDirectoryPath = Path.GetFullPath(inputDirectoryPath);
+        string[] inputFilePaths = Directory
+            .EnumerateFiles(fullInputDirectoryPath, "*.json", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        if (inputFilePaths.Length == 0)
+        {
+            throw new FileNotFoundException(
+                $"No JSON image artifact details files were found in '{fullInputDirectoryPath}'.");
+        }
 
         _output.WriteLine("Merging files:");
         foreach (string inputFilePath in inputFilePaths)
@@ -53,6 +64,7 @@ internal sealed class MergeCommand(TextWriter output) : ICommand
             _output.WriteLine($"- {inputFilePath}");
         }
 
+        IEnumerable<ImageArtifactDetails> artifactDetails = inputFilePaths.Select(ImageArtifactDetailsSerializer.Load);
         ImageArtifactDetails mergedArtifactDetails = ImageArtifactDetails.Merge(artifactDetails);
         FileInfo writtenFile = ImageArtifactDetailsIO.WriteFile(mergedArtifactDetails, outputFilePath);
 

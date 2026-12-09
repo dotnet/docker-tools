@@ -8,7 +8,7 @@ using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public class ListCommand(TextWriter output) : ICommand
+internal sealed class ListCommand(TextWriter output) : ICommand
 {
     private static readonly Argument<string> ManifestArgument = new("Manifest")
     {

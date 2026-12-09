@@ -9,7 +9,13 @@ using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public class GraphCommand(TextWriter output) : ICommand
+internal enum MermaidFlowchartDirection
+{
+    TD,
+    LR,
+}
+
+internal sealed class GraphCommand(TextWriter output) : ICommand
 {
     private static readonly Argument<string> ManifestArgument = new("Manifest")
     {
@@ -39,11 +45,32 @@ public class GraphCommand(TextWriter output) : ICommand
 
             ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
             DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
-            IEnumerable<PlatformKey> platformKeys = graph.Dependents.Keys;
 
-            _output.WriteMermaidFlowchart(platformKeys, platformKey => graph.Dependents[platformKey], direction);
+            WriteMermaidFlowchart(graph, direction);
         });
 
         return command;
+    }
+
+    private void WriteMermaidFlowchart(DependencyGraph graph, MermaidFlowchartDirection direction)
+    {
+        Dictionary<PlatformKey, string> ids = [];
+
+        _output.WriteLine($"flowchart {direction}");
+
+        foreach (PlatformKey platformKey in graph.Dependents.Keys)
+        {
+            string id = $"n{ids.Count}";
+            ids.Add(platformKey, id);
+            _output.WriteLine($"{id}[\"{platformKey}\"]");
+        }
+
+        foreach ((PlatformKey platformKey, string id) in ids)
+        {
+            foreach (PlatformKey dependent in graph.Dependents[platformKey])
+            {
+                _output.WriteLine($"{id} --> {ids[dependent]}");
+            }
+        }
     }
 }

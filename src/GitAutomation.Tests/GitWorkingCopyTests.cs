@@ -55,7 +55,7 @@ public sealed class GitWorkingCopyTests
     {
         public List<IReadOnlyDictionary<string, string>> Environments { get; } = [];
 
-        public Task<Result<ProcessTextOutput, ProcessFailedToStart>> RunAsync(
+        public Task<ProcessTextOutput> RunAsync(
             string fileName,
             IEnumerable<string> arguments,
             string? workingDirectory = null,
@@ -69,7 +69,7 @@ public sealed class GitWorkingCopyTests
                 Environments.Add(environment);
             }
 
-            return Task.FromResult<Result<ProcessTextOutput, ProcessFailedToStart>>(
+            return Task.FromResult(
                 new ProcessTextOutput(new ProcessExitStatus(0, canceled: false, signal: null), string.Empty, string.Empty, 0));
         }
     }

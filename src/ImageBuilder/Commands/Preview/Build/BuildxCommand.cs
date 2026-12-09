@@ -7,7 +7,6 @@ using System.CommandLine;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
@@ -33,17 +32,8 @@ internal sealed class BuildxCommand(
         IReadOnlyList<PlatformEntry> platformEntries =
             await SelectPlatformsAsync(dependencyGraph, options, cancellationToken);
 
-        Result<IReadOnlyList<BuildStep>, MissingDockerfiles> buildStepsResult =
+        IReadOnlyList<BuildStep> buildSteps =
             CreateBuildSteps(manifestFile, platformEntries, options.BuildArgs);
-
-        IReadOnlyList<BuildStep> buildSteps = buildStepsResult switch
-        {
-            IReadOnlyList<BuildStep> steps => steps,
-            MissingDockerfiles missing => throw new FileNotFoundException($"""
-                Missing Dockerfile(s):
-                {string.Join(Environment.NewLine, missing.DockerfilePaths)}
-                """),
-        };
 
         RegistryTarget? pushTarget = null;
         if (options.Push)
@@ -191,7 +181,7 @@ internal sealed class BuildxCommand(
         return matchingKeys;
     }
 
-    private static Result<IReadOnlyList<BuildStep>, MissingDockerfiles> CreateBuildSteps(
+    private static List<BuildStep> CreateBuildSteps(
         ManifestFile manifestFile,
         IReadOnlyList<PlatformEntry> platformEntries,
         IReadOnlyDictionary<string, string> dockerBuildArgs)
@@ -222,11 +212,12 @@ internal sealed class BuildxCommand(
 
         if (missingDockerfilePaths.Count > 0)
         {
-            return new MissingDockerfiles(missingDockerfilePaths.Distinct());
+            throw new FileNotFoundException($"""
+                Missing Dockerfile(s):
+                {string.Join(Environment.NewLine, missingDockerfilePaths.Distinct())}
+                """);
         }
 
         return buildSteps;
     }
-
-    private sealed record MissingDockerfiles(IEnumerable<string> DockerfilePaths);
 }

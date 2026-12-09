@@ -205,17 +205,11 @@ static async Task<string> RunProcessAsync(
     CancellationToken cancellationToken,
     bool writeOutput = true)
 {
-    Result<ProcessTextOutput, ProcessFailedToStart> runResult = await processRunner.RunAsync(
+    ProcessTextOutput result = await processRunner.RunAsync(
         fileName: fileName,
         arguments: arguments,
         workingDirectory: workingDirectory,
         cancellationToken: cancellationToken);
-
-    ProcessTextOutput result = runResult switch
-    {
-        ProcessTextOutput processOutput => processOutput,
-        ProcessFailedToStart failed => throw new InvalidOperationException(failed.Format(), failed.Exception),
-    };
 
     if (writeOutput && !string.IsNullOrWhiteSpace(result.StandardOutput))
     {

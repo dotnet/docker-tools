@@ -6,23 +6,6 @@ using System.Diagnostics;
 namespace Microsoft.DotNet.DockerTools.Common;
 
 /// <summary>
-/// Represents a failure to start an external process.
-/// </summary>
-/// <param name="FileName">The executable that failed to start.</param>
-/// <param name="Arguments">The formatted arguments passed to the executable.</param>
-/// <param name="Exception">The underlying exception thrown when starting the process, if any.</param>
-public sealed record ProcessFailedToStart(
-    string FileName,
-    string Arguments,
-    Exception? Exception)
-{
-    public string Format() =>
-        Exception?.Message is { Length: > 0 } reason
-            ? $"Failed to start '{FileName} {Arguments}': {reason}"
-            : $"Failed to start '{FileName} {Arguments}'.";
-}
-
-/// <summary>
 /// Runs external processes and captures their output.
 /// </summary>
 public interface IProcessRunner
@@ -45,8 +28,9 @@ public interface IProcessRunner
     /// An optional callback invoked for each line written to standard output or standard error.
     /// </param>
     /// <param name="cancellationToken">A token that cancels the process.</param>
-    /// <returns>The captured process output, or <see cref="ProcessFailedToStart"/> if the process could not be started.</returns>
-    Task<Result<ProcessTextOutput, ProcessFailedToStart>> RunAsync(
+    /// <returns>The captured process output.</returns>
+    /// <exception cref="InvalidOperationException">The process could not be started.</exception>
+    Task<ProcessTextOutput> RunAsync(
         string fileName,
         IEnumerable<string> arguments,
         string? workingDirectory = null,

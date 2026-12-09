@@ -3,19 +3,8 @@
 
 using System;
 using System.Collections.Generic;
-using Microsoft.DotNet.DockerTools.Common;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-internal sealed class DockerCommandException : Exception
-{
-    public DockerCommandException(IEnumerable<string> arguments, int exitCode)
-        : base($"Command 'docker {string.Join(' ', arguments)}' exited with exit code {exitCode}.")
-    {
-    }
-
-    public DockerCommandException(ProcessFailedToStart failed)
-        : base(failed.Format(), failed.Exception)
-    {
-    }
-}
+internal sealed class DockerCommandException(IEnumerable<string> arguments, int exitCode)
+    : Exception($"Command 'docker {string.Join(' ', arguments)}' exited with exit code {exitCode}.");

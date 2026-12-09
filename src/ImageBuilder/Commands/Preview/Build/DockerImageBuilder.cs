@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Oras;
+using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
@@ -24,8 +25,8 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
         DockerCommandResult result = await dockerCli.RunAsync(
             ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
-            LogLevel.Debug,
-            cancellationToken);
+            logLevel: LogLevel.Debug,
+            cancellationToken: cancellationToken);
 
         string platform = result.EnsureSuccessExitCode().ProcessOutput.StandardOutput.Trim();
         if (string.IsNullOrEmpty(platform))
@@ -64,7 +65,10 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         arguments.AddRange(dockerBuildOptions);
         arguments.Add(step.BuildContextPath);
 
-        DockerCommandResult result = await dockerCli.RunAsync(arguments, BuildEnvironment, cancellationToken);
+        DockerCommandResult result = await dockerCli.RunAsync(
+            arguments,
+            environment: BuildEnvironment,
+            cancellationToken: cancellationToken);
         result.EnsureSuccessExitCode();
 
         return new ImageManifest
@@ -90,13 +94,13 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         }
 
         string representativeTag = GetDestination(step.ImageReferences[0]).ToString();
-        string digest = await orasService.GetDigestAsync(representativeTag, cancellationToken);
+        Descriptor descriptor = await orasService.GetDescriptorAsync(representativeTag, cancellationToken);
 
         return new ImageManifest
         {
             Registry = pushTarget.Registry,
             Repository = destinationRepository,
-            Digest = digest,
+            Digest = descriptor.Digest,
             Tags = step.ImageReferences.Select(reference => reference.Tag).ToArray()
         };
 
@@ -116,14 +120,15 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
 
         if (destination != source)
         {
-            DockerCommandResult tagResult =
-                await dockerCli.RunAsync(["tag", source.ToString(), destinationReferenceText], cancellationToken);
+            DockerCommandResult tagResult = await dockerCli.RunAsync(
+                ["tag", source.ToString(), destinationReferenceText],
+                cancellationToken: cancellationToken);
 
             tagResult.EnsureSuccessExitCode();
         }
 
         DockerCommandResult pushResult =
-            await dockerCli.RunAsync(["push", destinationReferenceText], cancellationToken);
+            await dockerCli.RunAsync(["push", destinationReferenceText], cancellationToken: cancellationToken);
 
         pushResult.EnsureSuccessExitCode();
     }

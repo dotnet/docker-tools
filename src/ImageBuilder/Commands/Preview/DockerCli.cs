@@ -24,8 +24,6 @@ internal sealed class DockerCli(IProcessRunner processRunner, ILogger<DockerCli>
     {
         DockerCommandResult result = await RunAsync(
             arguments: ["login", "-u", credentials.Username, "--password-stdin", registry],
-            environment: [],
-            logLevel: LogLevel.Information,
             standardInput: $"{credentials.Password}\n",
             cancellationToken: cancellationToken);
 
@@ -34,70 +32,27 @@ internal sealed class DockerCli(IProcessRunner processRunner, ILogger<DockerCli>
 
     public async Task LogoutAsync(string registry, CancellationToken cancellationToken)
     {
-        DockerCommandResult result = await RunAsync(["logout", registry], cancellationToken);
+        DockerCommandResult result = await RunAsync(["logout", registry], cancellationToken: cancellationToken);
         result.EnsureSuccessExitCode();
     }
 
-    public Task<DockerCommandResult> RunAsync(
+    public async Task<DockerCommandResult> RunAsync(
         IEnumerable<string> arguments,
-        CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments: arguments,
-            environment: [],
-            logLevel: LogLevel.Information,
-            standardInput: null,
-            cancellationToken: cancellationToken);
-
-    public Task<DockerCommandResult> RunAsync(
-        IEnumerable<string> arguments,
-        LogLevel logLevel,
-        CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments: arguments,
-            environment: [],
-            logLevel: logLevel,
-            standardInput: null,
-            cancellationToken: cancellationToken);
-
-    public Task<DockerCommandResult> RunAsync(
-        IEnumerable<string> arguments,
-        Dictionary<string, string> environment,
-        CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments: arguments,
-            environment: environment,
-            logLevel: LogLevel.Information,
-            standardInput: null,
-            cancellationToken: cancellationToken);
-
-    public Task<DockerCommandResult> RunAsync(
-        IEnumerable<string> arguments,
-        Dictionary<string, string> environment,
-        LogLevel logLevel,
-        CancellationToken cancellationToken) =>
-        RunAsync(
-            arguments: arguments,
-            environment: environment,
-            logLevel: logLevel,
-            standardInput: null,
-            cancellationToken: cancellationToken);
-
-    private async Task<DockerCommandResult> RunAsync(
-        IEnumerable<string> arguments,
-        Dictionary<string, string> environment,
-        LogLevel logLevel,
-        string? standardInput,
-        CancellationToken cancellationToken)
+        IReadOnlyDictionary<string, string>? environment = null,
+        LogLevel logLevel = LogLevel.Information,
+        string? standardInput = null,
+        CancellationToken cancellationToken = default)
     {
         string[] args = arguments.ToArray();
-        Dictionary<string, string> effectiveEnvironment = DefaultEnvironment.WithOverrides(environment);
+        Dictionary<string, string> effectiveEnvironment =
+            environment is null ? DefaultEnvironment : DefaultEnvironment.WithOverrides(environment);
 
         string argumentsText = string.Join(' ', args);
         string environmentText = $"[{string.Join(", ", effectiveEnvironment.Select(pair => $"{pair.Key}={pair.Value}"))}]";
 
         logger.Log(logLevel, "Running: docker {Arguments} (env: {Environment})", argumentsText, environmentText);
 
-        Result<ProcessTextOutput, ProcessFailedToStart> runResult = await processRunner.RunAsync(
+        ProcessTextOutput processOutput = await processRunner.RunAsync(
             fileName: "docker",
             arguments: args,
             environment: effectiveEnvironment,
@@ -105,10 +60,6 @@ internal sealed class DockerCli(IProcessRunner processRunner, ILogger<DockerCli>
             onOutputLine: line => Console.WriteLine(line.Content),
             cancellationToken: cancellationToken);
 
-        return runResult switch
-        {
-            ProcessTextOutput processOutput => new DockerCommandResult(args, processOutput),
-            ProcessFailedToStart failed => throw new DockerCommandException(failed),
-        };
+        return new DockerCommandResult(args, processOutput);
     }
 }

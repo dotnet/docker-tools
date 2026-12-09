@@ -362,7 +362,7 @@ public sealed class AzureDevOpsPullRequestEndpointTests
     {
         public List<ProcessInvocation> Invocations { get; } = [];
 
-        public Task<Result<ProcessTextOutput, ProcessFailedToStart>> RunAsync(
+        public Task<ProcessTextOutput> RunAsync(
             string fileName,
             IEnumerable<string> arguments,
             string? workingDirectory = null,
@@ -378,7 +378,7 @@ public sealed class AzureDevOpsPullRequestEndpointTests
                 environment);
 
             Invocations.Add(invocation);
-            return Task.FromResult<Result<ProcessTextOutput, ProcessFailedToStart>>(
+            return Task.FromResult(
                 new ProcessTextOutput(new ProcessExitStatus(0, canceled: false, signal: null), string.Empty, string.Empty, 0));
         }
     }

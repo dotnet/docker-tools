@@ -121,7 +121,7 @@ public sealed class DependencyInjectionTests
 
     private sealed class StubProcessRunner : IProcessRunner
     {
-        public Task<Result<ProcessTextOutput, ProcessFailedToStart>> RunAsync(
+        public Task<ProcessTextOutput> RunAsync(
             string fileName,
             IEnumerable<string> arguments,
             string? workingDirectory = null,
@@ -129,7 +129,7 @@ public sealed class DependencyInjectionTests
             string? standardInput = null,
             Action<ProcessOutputLine>? onOutputLine = null,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult<Result<ProcessTextOutput, ProcessFailedToStart>>(
+            Task.FromResult(
                 new ProcessTextOutput(new ProcessExitStatus(0, canceled: false, signal: null), string.Empty, string.Empty, 0));
     }
 

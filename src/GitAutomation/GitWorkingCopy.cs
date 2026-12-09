@@ -133,18 +133,12 @@ public sealed class GitWorkingCopy(IProcessRunner processRunner, ILogger logger)
     {
         logger.LogDebug("Running: git {Args}", string.Join(' ', arguments));
 
-        Result<ProcessTextOutput, ProcessFailedToStart> runResult = await processRunner.RunAsync(
+        ProcessTextOutput result = await processRunner.RunAsync(
             fileName: "git",
             arguments: arguments,
             workingDirectory: workingDirectory,
             environment: environment,
             cancellationToken: cancellationToken);
-
-        ProcessTextOutput result = runResult switch
-        {
-            ProcessTextOutput processOutput => processOutput,
-            ProcessFailedToStart failed => throw new InvalidOperationException(failed.Format(), failed.Exception),
-        };
 
         string output = result.StandardOutput;
         string error = result.StandardError;

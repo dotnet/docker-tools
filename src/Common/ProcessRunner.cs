@@ -13,7 +13,7 @@ namespace Microsoft.DotNet.DockerTools.Common;
 public sealed class ProcessRunner : IProcessRunner
 {
     /// <inheritdoc/>
-    public async Task<Result<ProcessTextOutput, ProcessFailedToStart>> RunAsync(
+    public async Task<ProcessTextOutput> RunAsync(
         string fileName,
         IEnumerable<string> arguments,
         string? workingDirectory = null,
@@ -65,15 +65,11 @@ public sealed class ProcessRunner : IProcessRunner
         }
         catch (Win32Exception ex)
         {
-            return new ProcessFailedToStart(fileName, argumentsText, ex);
+            throw new InvalidOperationException($"Failed to start '{fileName} {argumentsText}': {ex.Message}", ex);
         }
 
-        if (startedProcess is null)
-        {
-            return new ProcessFailedToStart(fileName, argumentsText, Exception: null);
-        }
-
-        using Process process = startedProcess;
+        using Process process = startedProcess
+            ?? throw new InvalidOperationException($"Failed to start '{fileName} {argumentsText}'.");
 
         Task stdinTask = standardInput is not null
             ? WriteStandardInputAsync(process, standardInput, cancellationToken)

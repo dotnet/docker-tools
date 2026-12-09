@@ -4,13 +4,13 @@
 using System.Collections.Generic;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
-namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
+namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
-public sealed record BuildStep(
+internal sealed record BuildStep(
     PlatformKey Key,
     string Repository,
     string Platform,
     string DockerfilePath,
     string BuildContextPath,
-    IReadOnlyList<ImageReference> Tags,
+    IReadOnlyList<ImageReference> ImageReferences,
     IReadOnlyDictionary<string, string> BuildArgs);

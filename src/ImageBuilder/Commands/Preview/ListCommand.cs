@@ -28,9 +28,9 @@ public class ListCommand(TextWriter output) : ICommand
         return command;
     }
 
-    private void List(string manifestPath)
+    private void List(string manifestFilePath)
     {
-        ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
+        ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
 
         foreach (ImageEntry imageEntry in manifestFile.Manifest.GetAllImageEntries())
         {

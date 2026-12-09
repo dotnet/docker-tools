@@ -7,17 +7,17 @@ using System.CommandLine.Parsing;
 using System.Linq;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
-namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
+namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
-public sealed record BuildxOptions(
-    string ManifestPath,
-    PlatformKey[] SelectedKeys,
+internal sealed record BuildxOptions(
+    string ManifestFilePath,
+    PlatformKey[] SelectedPlatformKeys,
     bool IncludeDependencies,
     bool NoCache,
     bool Push,
     string? RegistryOverride,
     string RepoPrefix,
-    string? OutputPath,
+    string? OutputFilePath,
     IReadOnlyDictionary<string, string> BuildArgs,
     string[] DockerBuildOptions)
 {
@@ -95,14 +95,14 @@ public sealed record BuildxOptions(
 
     public static BuildxOptions Parse(ParseResult parseResult) =>
         new(
-            ManifestPath: parseResult.GetRequiredValue(ManifestArgument),
-            SelectedKeys: parseResult.GetValue(KeyOption) ?? [],
+            ManifestFilePath: parseResult.GetRequiredValue(ManifestArgument),
+            SelectedPlatformKeys: parseResult.GetValue(KeyOption) ?? [],
             IncludeDependencies: parseResult.GetValue(IncludeDependenciesOption),
             NoCache: parseResult.GetValue(NoCacheOption),
             Push: parseResult.GetValue(PushOption),
             RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
             RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
-            OutputPath: parseResult.GetValue(OutputOption),
+            OutputFilePath: parseResult.GetValue(OutputOption),
             BuildArgs: parseResult.GetValue(BuildArgsOption) ?? [],
             DockerBuildOptions:
                 (parseResult.GetValue(DockerBuildOption) ?? [])
@@ -127,6 +127,6 @@ public sealed record BuildxOptions(
             }
         }
 
-        return [.. keys];
+        return keys.ToArray();
     }
 }

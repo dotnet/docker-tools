@@ -10,11 +10,17 @@ namespace Microsoft.DotNet.DockerTools.Common;
 /// </summary>
 /// <param name="FileName">The executable that failed to start.</param>
 /// <param name="Arguments">The formatted arguments passed to the executable.</param>
-/// <param name="Reason">An optional error message describing why the process failed to start.</param>
+/// <param name="Exception">The underlying exception thrown when starting the process, if any.</param>
 public sealed record ProcessFailedToStart(
     string FileName,
     string Arguments,
-    string? Reason = null);
+    Exception? Exception)
+{
+    public string Format() =>
+        Exception?.Message is { Length: > 0 } reason
+            ? $"Failed to start '{FileName} {Arguments}': {reason}"
+            : $"Failed to start '{FileName} {Arguments}'.";
+}
 
 /// <summary>
 /// Runs external processes and captures their output.

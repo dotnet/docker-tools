@@ -5,6 +5,7 @@ using System;
 using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Commands;
 using Microsoft.DotNet.ImageBuilder.Commands.Preview;
+using Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 using Microsoft.DotNet.ImageBuilder.Commands.Signing;
 using Microsoft.DotNet.ImageBuilder.Configuration;
 using Microsoft.DotNet.ImageBuilder.Oras;
@@ -29,8 +30,18 @@ public static class ImageBuilder
         builder.AddPublishConfiguration();
         builder.AddBuildConfiguration();
 
+        bool isPreviewEnabled = builder.Configuration["IMAGEBUILDER_PREVIEW"] == "1";
+
         // Logging
         builder.Logging.SetMinimumLevel(LogLevel.Debug);
+        if (isPreviewEnabled)
+        {
+            builder.Logging.AddFilter("Polly", LogLevel.Warning);
+            builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+            builder.Logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Warning);
+            builder.Logging.AddFilter("Microsoft.Extensions.Hosting", LogLevel.Warning);
+        }
+
         // Keep these options in sync with the updater's logging configuration in src/ImageBuilder.Updater/Program.cs.
         builder.Logging.AddSimpleConsole(options =>
         {
@@ -143,10 +154,12 @@ public static class ImageBuilder
         builder.Services.AddSingleton<ICommand, WaitForMcrDocIngestionCommand>();
         builder.Services.AddSingleton<ICommand, WaitForMcrImageIngestionCommand>();
 
-        if (builder.Configuration["IMAGEBUILDER_PREVIEW"] == "1")
+        if (isPreviewEnabled)
         {
             builder.Services.AddSingleton(Console.Out);
             builder.Services.AddSingleton<IProcessRunner, ProcessRunner>();
+            builder.Services.AddSingleton<DockerCli>();
+            builder.Services.AddSingleton<RegistryAuthenticator>();
             builder.Services.AddSingleton<DockerImageBuilder>();
             builder.Services.AddSingleton<ICommand, BuildxCommand>();
             builder.Services.AddSingleton<ICommand, GraphCommand>();

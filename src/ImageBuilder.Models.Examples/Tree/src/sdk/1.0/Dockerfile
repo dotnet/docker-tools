@@ -1,4 +1,3 @@
-ARG TARGETARCH
 FROM registry.example.com/example/base:1.0-${TARGETARCH} AS installer
 RUN echo "sdk" > /sdk.txt
 

@@ -8,10 +8,12 @@ public sealed record ManifestFile
     public ManifestFile(string filePath, Manifest manifest)
     {
         string fullPath = Path.GetFullPath(filePath);
+
         Directory = Path.GetDirectoryName(fullPath)
             ?? throw new ArgumentException(
                 message: $"Could not determine directory for manifest '{fullPath}'.",
                 paramName: nameof(filePath));
+
         Manifest = manifest;
     }
 

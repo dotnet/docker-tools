@@ -143,10 +143,7 @@ public sealed class GitWorkingCopy(IProcessRunner processRunner, ILogger logger)
         ProcessTextOutput result = runResult switch
         {
             ProcessTextOutput processOutput => processOutput,
-            ProcessFailedToStart { Reason: { Length: > 0 } reason } failed =>
-                throw new InvalidOperationException($"Failed to start '{failed.FileName} {failed.Arguments}': {reason}"),
-            ProcessFailedToStart failed =>
-                throw new InvalidOperationException($"Failed to start '{failed.FileName} {failed.Arguments}'."),
+            ProcessFailedToStart failed => throw new InvalidOperationException(failed.Format(), failed.Exception),
         };
 
         string output = result.StandardOutput;

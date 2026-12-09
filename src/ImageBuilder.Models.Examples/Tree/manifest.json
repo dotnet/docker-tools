@@ -16,6 +16,11 @@
               "platform": "linux/arm64",
               "dockerfilePath": "src/base/1.0/Dockerfile",
               "tags": [ "1.0-arm64" ]
+            },
+            "nanoserver-ltsc2025": {
+              "platform": "windows/amd64",
+              "dockerfilePath": "src/base/1.0/Dockerfile.windows",
+              "tags": [ "1.0-nanoserver-ltsc2025" ]
             }
           }
         }
@@ -38,6 +43,12 @@
               "dockerfilePath": "src/runtime/1.0/Dockerfile",
               "tags": [ "1.0-arm64" ],
               "dependsOn": [ "base__1.0__arm64" ]
+            },
+            "nanoserver-ltsc2025": {
+              "platform": "windows/amd64",
+              "dockerfilePath": "src/runtime/1.0/Dockerfile.windows",
+              "tags": [ "1.0-nanoserver-ltsc2025" ],
+              "dependsOn": [ "base__1.0__nanoserver-ltsc2025" ]
             }
           }
         }
@@ -60,6 +71,12 @@
               "dockerfilePath": "src/aspnet/1.0/Dockerfile",
               "tags": [ "1.0-arm64" ],
               "dependsOn": [ "runtime__1.0__arm64" ]
+            },
+            "nanoserver-ltsc2025": {
+              "platform": "windows/amd64",
+              "dockerfilePath": "src/aspnet/1.0/Dockerfile.windows",
+              "tags": [ "1.0-nanoserver-ltsc2025" ],
+              "dependsOn": [ "runtime__1.0__nanoserver-ltsc2025" ]
             }
           }
         }
@@ -82,6 +99,12 @@
               "dockerfilePath": "src/sdk/1.0/Dockerfile",
               "tags": [ "1.0-arm64" ],
               "dependsOn": [ "base__1.0__arm64", "aspnet__1.0__arm64" ]
+            },
+            "nanoserver-ltsc2025": {
+              "platform": "windows/amd64",
+              "dockerfilePath": "src/sdk/1.0/Dockerfile.windows",
+              "tags": [ "1.0-nanoserver-ltsc2025" ],
+              "dependsOn": [ "base__1.0__nanoserver-ltsc2025", "aspnet__1.0__nanoserver-ltsc2025" ]
             }
           }
         }

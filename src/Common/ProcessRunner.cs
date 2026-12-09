@@ -65,12 +65,12 @@ public sealed class ProcessRunner : IProcessRunner
         }
         catch (Win32Exception ex)
         {
-            return new ProcessFailedToStart(fileName, argumentsText, ex.Message);
+            return new ProcessFailedToStart(fileName, argumentsText, ex);
         }
 
         if (startedProcess is null)
         {
-            return new ProcessFailedToStart(fileName, argumentsText);
+            return new ProcessFailedToStart(fileName, argumentsText, Exception: null);
         }
 
         using Process process = startedProcess;

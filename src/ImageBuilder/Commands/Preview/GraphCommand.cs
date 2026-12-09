@@ -34,10 +34,10 @@ public class GraphCommand(TextWriter output) : ICommand
 
         command.SetAction(parseResult =>
         {
-            string manifestPath = parseResult.GetRequiredValue(ManifestArgument);
+            string manifestFilePath = parseResult.GetRequiredValue(ManifestArgument);
             MermaidFlowchartDirection direction = parseResult.GetValue(DirectionOption);
 
-            ManifestFile manifestFile = ManifestSerializer.Load(manifestPath);
+            ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
             DependencyGraph graph = manifestFile.Manifest.CreateDependencyGraph();
             IEnumerable<PlatformKey> platformKeys = graph.Dependents.Keys;
 

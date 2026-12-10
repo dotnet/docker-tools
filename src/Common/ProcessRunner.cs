@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 
@@ -56,20 +55,8 @@ public sealed class ProcessRunner : IProcessRunner
             }
         }
 
-        string argumentsText = string.Join(' ', startInfo.ArgumentList);
-
-        Process? startedProcess;
-        try
-        {
-            startedProcess = Process.Start(startInfo);
-        }
-        catch (Win32Exception ex)
-        {
-            throw new InvalidOperationException($"Failed to start '{fileName} {argumentsText}': {ex.Message}", ex);
-        }
-
-        using Process process = startedProcess
-            ?? throw new InvalidOperationException($"Failed to start '{fileName} {argumentsText}'.");
+        using Process process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException($"Failed to start process '{fileName}'.");
 
         Task stdinTask = standardInput is not null
             ? WriteStandardInputAsync(process, standardInput, cancellationToken)
@@ -97,11 +84,6 @@ public sealed class ProcessRunner : IProcessRunner
             await stdinTask;
 
             ProcessExitStatus exitStatus = await process.WaitForExitStatusAsync(cancellationToken);
-            if (exitStatus.Canceled)
-            {
-                throw new OperationCanceledException(cancellationToken);
-            }
-
             return new ProcessTextOutput(exitStatus, stdout.ToString(), stderr.ToString(), process.Id);
         }
         catch (OperationCanceledException)

@@ -29,7 +29,6 @@ public interface IProcessRunner
     /// </param>
     /// <param name="cancellationToken">A token that cancels the process.</param>
     /// <returns>The captured process output.</returns>
-    /// <exception cref="InvalidOperationException">The process could not be started.</exception>
     Task<ProcessTextOutput> RunAsync(
         string fileName,
         IEnumerable<string> arguments,

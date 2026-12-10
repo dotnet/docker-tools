@@ -21,6 +21,9 @@ parameters:
   # Name of a build job whose images this job's matrix depends on (split dependency graph matrices). The job
   # waits for it and only runs if it succeeded.
   dependsOnBuildJob: ""
+  # For split dependency graph matrices, jobs without dependsOnBuildJob publish the images built by their parent legs as
+  # a pipeline artifact that the dependent legs load.
+  splitDependencyGraph: false
 
 jobs:
 - job: ${{ parameters.name }}
@@ -67,6 +70,12 @@ jobs:
   - template: /eng/docker-tools/templates/steps/set-image-info-path-var.yml@self
     parameters:
       publicSourceBranch: $(publicSourceBranch)
+  - ${{ if ne(parameters.dependsOnBuildJob, '') }}:
+    - template: /eng/docker-tools/templates/steps/download-build-artifact.yml@self
+      parameters:
+        targetPath: $(Build.ArtifactStagingDirectory)/parent-images
+        artifactName: $(parentImagesLeg)-parent-images
+        condition: ne(variables['parentImagesLeg'], '')
   - powershell: echo "##vso[task.setvariable variable=imageBuilderBuildArgs]"
     condition: eq(variables.imageBuilderBuildArgs, '')
     displayName: Initialize Image Builder Build Args
@@ -89,8 +98,12 @@ jobs:
         $imageBuilderBuildArgs = "$imageBuilderBuildArgs --image-info-source-path $(versionsBasePath)$(imageInfoVersionsPath)"
       }
 
-      if ("${{ parameters.dependsOnBuildJob }}" -ne "") {
-        $imageBuilderBuildArgs = "$imageBuilderBuildArgs --pull-parents-from-other-legs"
+      if ("${{ parameters.splitDependencyGraph }}" -eq "true" -and "${{ parameters.dependsOnBuildJob }}" -eq "" -and $env:SAVEBUILTIMAGES -eq "true") {
+        $imageBuilderBuildArgs = "$imageBuilderBuildArgs --save-built-images $(artifactsPath)/built-images"
+      }
+
+      if ("${{ parameters.dependsOnBuildJob }}" -ne "" -and $env:PARENTIMAGESLEG) {
+        $imageBuilderBuildArgs = "$imageBuilderBuildArgs --parent-images $(artifactsPath)/parent-images"
       }
 
       echo "imageBuilderBuildArgs: $imageBuilderBuildArgs"
@@ -119,6 +132,15 @@ jobs:
         --digests-out-var 'builtImages'
         $(manifestVariables)
         $(imageBuilderBuildArgs)
+  - ${{ if and(eq(parameters.splitDependencyGraph, true), eq(parameters.dependsOnBuildJob, '')) }}:
+    - template: /eng/docker-tools/templates/steps/publish-artifact.yml@self
+      parameters:
+        path: $(Build.ArtifactStagingDirectory)/built-images
+        artifactName: $(legName)-parent-images
+        displayName: Publish Built Images for Dependent Legs
+        internalProjectName: ${{ parameters.internalProjectName }}
+        publicProjectName: ${{ parameters.publicProjectName }}
+        condition: and(succeeded(), eq(variables['saveBuiltImages'], 'true'))
   - template: /eng/docker-tools/templates/steps/publish-artifact.yml@self
     parameters:
       path: $(imageInfoHostDir)

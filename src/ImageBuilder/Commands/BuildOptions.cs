@@ -17,7 +17,8 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
     public bool IsPushEnabled { get; set; }
     public bool IsRetryEnabled { get; set; }
     public bool IsSkipPullingEnabled { get; set; }
-    public bool IsPullParentsFromOtherLegsEnabled { get; set; }
+    public string? SaveBuiltImagesPath { get; set; }
+    public string? ParentImagesPath { get; set; }
     public string? ImageInfoOutputPath { get; set; }
     public string? ImageInfoSourcePath { get; set; }
     public string? SourceRepoUrl { get; set; }
@@ -49,10 +50,16 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
         Description = "Skip explicitly pulling the base images of the Dockerfiles"
     };
 
-    private static readonly Option<bool> PullParentsFromOtherLegsOption = new("--pull-parents-from-other-legs")
+    private static readonly Option<string?> SaveBuiltImagesOption = new("--save-built-images")
     {
-        Description = "Pull the internal base images that aren't built by this invocation from the build registry, " +
-            "where an earlier leg of a split dependency graph pushed them"
+        Description = "Directory to save the built images and their digests to, for the dependent legs of a split " +
+            "dependency graph"
+    };
+
+    private static readonly Option<string?> ParentImagesOption = new("--parent-images")
+    {
+        Description = "Directory with the images and digests saved by the parent leg of a split dependency graph " +
+            "(see --save-built-images). Internal base images that aren't built by this invocation and aren't in it are pulled."
     };
 
     private static readonly Option<string?> ImageInfoOutputPathOption = new("--image-info-output-path")
@@ -117,7 +124,8 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
         PushOption,
         RetryOption,
         SkipPullingOption,
-        PullParentsFromOtherLegsOption,
+        SaveBuiltImagesOption,
+        ParentImagesOption,
         ImageInfoOutputPathOption,
         ImageInfoSourcePathOption,
         SourceRepoOption,
@@ -148,7 +156,8 @@ public class BuildOptions : ManifestOptions, IFilterableOptions
         IsPushEnabled = result.GetValue(PushOption);
         IsRetryEnabled = result.GetValue(RetryOption);
         IsSkipPullingEnabled = result.GetValue(SkipPullingOption);
-        IsPullParentsFromOtherLegsEnabled = result.GetValue(PullParentsFromOtherLegsOption);
+        SaveBuiltImagesPath = result.GetValue(SaveBuiltImagesOption);
+        ParentImagesPath = result.GetValue(ParentImagesOption);
         ImageInfoOutputPath = result.GetValue(ImageInfoOutputPathOption);
         ImageInfoSourcePath = result.GetValue(ImageInfoSourcePathOption);
         SourceRepoUrl = result.GetValue(SourceRepoOption);

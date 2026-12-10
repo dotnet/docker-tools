@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Azure.Core;
 using Microsoft.DotNet.ImageBuilder.Models.Image;
 using Microsoft.DotNet.ImageBuilder.ViewModel;
+using Newtonsoft.Json;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands;
 
@@ -34,6 +35,9 @@ public class BuildCommand : ManifestCommand<BuildOptions>
     /// This is specifically needed to support shared Dockerfile scenarios.
     /// </summary>
     private readonly Dictionary<string, string> _sourceDigestCopyLocationMapping = [];
+    private const string SavedImagesFileName = "images.tar";
+    private const string SavedDigestsFileName = "digests.json";
+
     private readonly Dictionary<string, string> _parentDigestsFromOtherLegs = [];
 
     private ImageArtifactDetails? _imageArtifactDetails;
@@ -92,7 +96,7 @@ public class BuildCommand : ManifestCommand<BuildOptions>
         }
 
         await ExecuteWithDockerCredentialsAsync(PullBaseImagesAsync, cancellationToken);
-        await ExecuteWithDockerCredentialsAsync(PullInternalParentImagesAsync, cancellationToken);
+        await ExecuteWithDockerCredentialsAsync(LoadParentImagesAsync, cancellationToken);
         await BuildImagesAsync(cancellationToken);
 
         if (_processedTagNames.Count > 0 || _imageCacheService.HasAnyCachedPlatforms)
@@ -108,6 +112,7 @@ public class BuildCommand : ManifestCommand<BuildOptions>
 
         WriteBuildSummary();
         WriteBuiltImagesToOutputVar();
+        SaveBuiltImages(cancellationToken);
     }
 
     private async Task ExecuteWithDockerCredentialsAsync(Func<CancellationToken, Task> action, CancellationToken cancellationToken)
@@ -733,15 +738,29 @@ public class BuildCommand : ManifestCommand<BuildOptions>
     }
 
     /// <summary>
-    /// Pulls the internal FROM images that none of the Dockerfiles being built here produce. With a split dependency
-    /// graph matrix, those parents were built and pushed to the build registry by an earlier leg of the same run.
+    /// Provides the internal FROM images that none of the Dockerfiles being built here produce. With a split dependency
+    /// graph matrix, the parent leg of the same run saved the images it built (see <see cref="SaveBuiltImages"/>); they
+    /// are loaded so that FROM resolves to them. Parents the parent leg didn't rebuild are unchanged from the published
+    /// images and are pulled.
     /// </summary>
-    private async Task PullInternalParentImagesAsync(CancellationToken cancellationToken)
+    private async Task LoadParentImagesAsync(CancellationToken cancellationToken)
     {
-        if (!Options.IsPullParentsFromOtherLegsEnabled || Options.IsSkipPullingEnabled)
+        if (Options.ParentImagesPath is null)
         {
             return;
         }
+
+        string imagesPath = Path.Combine(Options.ParentImagesPath, SavedImagesFileName);
+        if (File.Exists(imagesPath))
+        {
+            _logger.LogInformation("LOADING IMAGES BUILT BY THE PARENT LEG");
+            _dockerService.LoadImages(imagesPath, Options.IsDryRun, cancellationToken);
+        }
+
+        string digestsPath = Path.Combine(Options.ParentImagesPath, SavedDigestsFileName);
+        Dictionary<string, string> savedDigests = File.Exists(digestsPath)
+            ? JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(digestsPath)) ?? []
+            : [];
 
         HashSet<string> producedTags = Manifest.GetFilteredImages()
             .SelectMany(image => image.FilteredPlatforms.SelectMany(platform => platform.Tags).Concat(image.SharedTags))
@@ -754,22 +773,49 @@ public class BuildCommand : ManifestCommand<BuildOptions>
             .DistinctBy(parent => parent.fromImage)
             .ToList();
 
-        if (parents.Count == 0)
-        {
-            return;
-        }
-
-        _logger.LogInformation("PULLING INTERNAL BASE IMAGES BUILT BY ANOTHER LEG");
-
         foreach ((string fromImage, string platformLabel) in parents)
         {
-            _dockerService.PullImage(fromImage, platformLabel, Options.IsDryRun, cancellationToken);
+            if (!_dockerService.LocalImageExists(fromImage, Options.IsDryRun, cancellationToken) && !Options.IsSkipPullingEnabled)
+            {
+                _logger.LogInformation("Pulling '{FromImage}', which the parent leg didn't rebuild", fromImage);
+                _dockerService.PullImage(fromImage, platformLabel, Options.IsDryRun, cancellationToken);
+            }
 
-            string? digest = await _imageDigestCache.GetLocalImageDigestAsync(fromImage, Options.IsDryRun, cancellationToken);
+            string? digest = savedDigests.TryGetValue(fromImage, out string? savedDigest)
+                ? savedDigest
+                : await _imageDigestCache.GetLocalImageDigestAsync(fromImage, Options.IsDryRun, cancellationToken);
             if (digest is not null)
             {
                 _parentDigestsFromOtherLegs[fromImage] = digest;
             }
+        }
+    }
+
+    /// <summary>
+    /// Saves the images built here, and their digests when they were pushed, for the dependent legs of a split dependency
+    /// graph. Loaded images have no registry digests, so the digests are saved separately.
+    /// </summary>
+    private void SaveBuiltImages(CancellationToken cancellationToken)
+    {
+        if (Options.SaveBuiltImagesPath is null)
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(Options.SaveBuiltImagesPath);
+
+        Dictionary<string, string> digests = _builtPlatforms
+            .Where(platform => platform.Digest is not null && platform.PlatformInfo is not null)
+            .SelectMany(platform => platform.PlatformInfo!.Tags.Select(tag => (Tag: tag.FullyQualifiedName, Digest: platform.Digest!)))
+            .DistinctBy(entry => entry.Tag)
+            .ToDictionary(entry => entry.Tag, entry => entry.Digest);
+        File.WriteAllText(Path.Combine(Options.SaveBuiltImagesPath, SavedDigestsFileName), JsonHelper.SerializeObject(digests));
+
+        if (_processedTagNames.Count > 0)
+        {
+            _logger.LogInformation("SAVING BUILT IMAGES FOR DEPENDENT LEGS");
+            _dockerService.SaveImages(
+                _processedTagNames, Path.Combine(Options.SaveBuiltImagesPath, SavedImagesFileName), Options.IsDryRun, cancellationToken);
         }
     }
 

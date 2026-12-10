@@ -199,6 +199,7 @@ public class GenerateBuildMatrixCommandTests
         {
             BuildLegInfo leg = matrixInfos.ShouldHaveSingleItem().Legs.ShouldHaveSingleItem();
             GetPaths(leg).ShouldBe(new[] { builder, crossA, crossB, crossdeps, llvm, sanitizer }.Order().ToArray());
+            leg.Variables.ShouldNotContain(variable => variable.Name == "saveBuiltImages" || variable.Name == "parentImagesLeg");
             return;
         }
 
@@ -207,8 +208,13 @@ public class GenerateBuildMatrixCommandTests
         BuildMatrixInfo dependentMatrix = matrixInfos[1];
         dependentMatrix.Name.ShouldBe(parentMatrix.Name + "Dependent");
 
-        GetPaths(parentMatrix.Legs.ShouldHaveSingleItem())
-            .ShouldBe(new[] { builder, crossA, crossdeps, llvm }.Order().ToArray());
+        BuildLegInfo parentLeg = parentMatrix.Legs.ShouldHaveSingleItem();
+        GetPaths(parentLeg).ShouldBe(new[] { builder, crossA, crossdeps, llvm }.Order().ToArray());
+        parentLeg.Variables.ShouldContain(("saveBuiltImages", "true"));
+
+        // The dependent legs load the images saved by the parent leg, whose artifact is named after its leg name.
+        string parentLegName = parentLeg.Variables.First(variable => variable.Name == "legName").Value;
+        dependentMatrix.Legs.ShouldAllBe(leg => leg.Variables.Contains(new ValueTuple<string, string>("parentImagesLeg", parentLegName)));
 
         dependentMatrix.Legs.Count.ShouldBe(2);
         dependentMatrix.Legs.Select(GetPaths).Select(paths => paths.ShouldHaveSingleItem())

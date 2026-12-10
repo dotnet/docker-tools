@@ -123,10 +123,14 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
             if (Options.SplitDependencyGraph &&
                 TrySplitSubgraph(subgraph, platformGrouping, out List<PlatformInfo> parents, out List<List<PlatformInfo>> leaves))
             {
-                AddDockerfilePathLeg(matrix, parents, matrixNameParts, platformGrouping, buildLegsByDockerfilePath);
+                BuildLegInfo parentLeg = AddDockerfilePathLeg(matrix, parents, matrixNameParts, platformGrouping, buildLegsByDockerfilePath);
+                parentLeg.Variables.Add(("saveBuiltImages", "true"));
+                string parentLegName = parentLeg.Variables.First(variable => variable.Name == "legName").Value;
+
                 foreach (List<PlatformInfo> leaf in leaves)
                 {
-                    AddDockerfilePathLeg(dependentMatrix, leaf, matrixNameParts, platformGrouping, buildLegsByDockerfilePath);
+                    BuildLegInfo leafLeg = AddDockerfilePathLeg(dependentMatrix, leaf, matrixNameParts, platformGrouping, buildLegsByDockerfilePath);
+                    leafLeg.Variables.Add(("parentImagesLeg", parentLegName));
                 }
             }
             else
@@ -136,7 +140,7 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
         }
     }
 
-    private static void AddDockerfilePathLeg(
+    private static BuildLegInfo AddDockerfilePathLeg(
         BuildMatrixInfo matrix,
         IEnumerable<PlatformInfo> platforms,
         IEnumerable<string> matrixNameParts,
@@ -165,6 +169,7 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
 
         AddImageBuilderPathsVariable(dockerfilePaths, leg);
         AddCommonVariables(platformGrouping, platforms, leg);
+        return leg;
     }
 
     /// <summary>

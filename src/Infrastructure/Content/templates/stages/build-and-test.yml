@@ -112,6 +112,7 @@ stages:
   - template: /eng/docker-tools/templates/jobs/build-images.yml@self
     parameters:
       name: Linux_amd64
+      splitDependencyGraph: ${{ parameters.splitDependencyGraph }}
       pool: ${{ parameters.linuxAmd64Pool }}
       matrix: dependencies.GenerateBuildMatrix.outputs['matrix.LinuxAmd64']
       dockerClientOS: linux
@@ -146,6 +147,7 @@ stages:
   - template: /eng/docker-tools/templates/jobs/build-images.yml@self
     parameters:
       name: Linux_arm64
+      splitDependencyGraph: ${{ parameters.splitDependencyGraph }}
       pool: ${{ parameters.linuxArm64Pool }}
       matrix: dependencies.GenerateBuildMatrix.outputs['matrix.LinuxArm64']
       dockerClientOS: linux
@@ -180,6 +182,7 @@ stages:
   - template: /eng/docker-tools/templates/jobs/build-images.yml@self
     parameters:
       name: Linux_arm32
+      splitDependencyGraph: ${{ parameters.splitDependencyGraph }}
       pool: ${{ parameters.linuxArm32Pool }}
       matrix: dependencies.GenerateBuildMatrix.outputs['matrix.LinuxArm32']
       dockerClientOS: linux

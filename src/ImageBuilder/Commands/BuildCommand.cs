@@ -814,8 +814,16 @@ public class BuildCommand : ManifestCommand<BuildOptions>
         if (_processedTagNames.Count > 0)
         {
             _logger.LogInformation("SAVING BUILT IMAGES FOR DEPENDENT LEGS");
-            _dockerService.SaveImages(
-                _processedTagNames, Path.Combine(Options.SaveBuiltImagesPath, SavedImagesFileName), Options.IsDryRun, cancellationToken);
+            string imagesPath = Path.Combine(Options.SaveBuiltImagesPath, SavedImagesFileName);
+            _dockerService.SaveImages(_processedTagNames, imagesPath, Options.IsDryRun, cancellationToken);
+
+            // docker save creates the file readable only by its owner (root in the ImageBuilder container), but the
+            // pipeline agent uploads it.
+            if (!Options.IsDryRun && !OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(imagesPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            }
         }
     }
 

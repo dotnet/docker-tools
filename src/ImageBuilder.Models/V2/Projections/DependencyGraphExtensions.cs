@@ -50,7 +50,7 @@ public static class DependencyGraphExtensions
 
             if (errors.Count > 0)
             {
-                throw new InvalidDataException($"""
+                throw new ImageBuilderConfigurationException($"""
                     The manifest has {errors.Count} dependency error(s):
                     {string.Join(Environment.NewLine, errors)}
                     """);
@@ -74,25 +74,21 @@ public static class DependencyGraphExtensions
                 .Where(pair => pair.Value.Count == 0)
                 .Select(pair => pair.Key);
 
+        /// <summary>
+        /// Returns the selected platform keys in dependency order.
+        /// </summary>
+        /// <exception cref="ImageBuilderConfigurationException">A selected key is not in the graph.</exception>
         public List<PlatformKey> GetBuildOrder(IEnumerable<PlatformKey> platformKeys, bool includeDependencies)
         {
             HashSet<PlatformKey> selected = [.. platformKeys];
-            List<string> errors = [];
+            PlatformKey[] unknownKeys = selected.Where(key => !graph.Platforms.ContainsKey(key)).ToArray();
 
-            foreach (PlatformKey key in selected)
+            if (unknownKeys.Length > 0)
             {
-                if (!graph.Platforms.ContainsKey(key))
-                {
-                    errors.Add($"Platform '{key}' is not in the manifest.");
-                }
-            }
-
-            if (errors.Count > 0)
-            {
-                string errorList = string.Join(Environment.NewLine, errors);
-                throw new ArgumentException(
-                    message: $"Invalid platform key(s):{Environment.NewLine}{errorList}",
-                    paramName: nameof(platformKeys));
+                throw new ImageBuilderConfigurationException($"""
+                    Unknown platform key(s):
+                    {string.Join(Environment.NewLine, unknownKeys.Select(key => $"Platform '{key}' is not in the manifest."))}
+                    """);
             }
 
             List<PlatformKey> buildOrder = [];

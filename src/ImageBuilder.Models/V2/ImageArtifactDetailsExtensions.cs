@@ -10,7 +10,7 @@ public static class ImageArtifactDetailsExtensions
         /// <summary>
         /// Combines disjoint keys from multiple <see cref="ImageArtifactDetails"/>.
         /// </summary>
-        /// <throws cref="InvalidDataException">
+        /// <throws cref="ImageBuilderConfigurationException">
         /// Thrown if there are duplicate keys in the manifests or indexes.
         /// </throws>
         public static ImageArtifactDetails Merge(IEnumerable<ImageArtifactDetails> inputs)
@@ -27,7 +27,7 @@ public static class ImageArtifactDetailsExtensions
             if (errors.Count > 0)
             {
                 string errorString = string.Join(Environment.NewLine, errors);
-                throw new InvalidDataException($"Failed to merge image artifact details:{Environment.NewLine}{errorString}");
+                throw new ImageBuilderConfigurationException($"Failed to merge image artifact details:{Environment.NewLine}{errorString}");
             }
 
             return merged;

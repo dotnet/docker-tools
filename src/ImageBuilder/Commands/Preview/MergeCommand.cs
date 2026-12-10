@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.CommandLine;
 using System.IO;
 using System.Linq;
+using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
@@ -54,7 +55,7 @@ internal sealed class MergeCommand(TextWriter output) : ICommand
 
         if (inputFilePaths.Length == 0)
         {
-            throw new FileNotFoundException(
+            throw new ImageBuilderConfigurationException(
                 $"No JSON image artifact details files were found in '{fullInputDirectoryPath}'.");
         }
 

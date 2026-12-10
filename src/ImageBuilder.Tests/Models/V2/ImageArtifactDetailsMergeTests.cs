@@ -3,9 +3,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using CsCheck;
+using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Tests.Models.V2;
@@ -87,7 +87,7 @@ public sealed class ImageArtifactDetailsMergeTests
                 ImageArtifactDetails.Merge(inputs);
                 return false;
             }
-            catch (InvalidDataException exception)
+            catch (ImageBuilderConfigurationException exception)
             {
                 return duplicateKeys.All(key => exception.Message.Contains($"'{key}'", StringComparison.Ordinal));
             }

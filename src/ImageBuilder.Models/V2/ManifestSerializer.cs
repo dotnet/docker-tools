@@ -23,12 +23,12 @@ public static class ManifestSerializer
     {
         string json = File.ReadAllText(filePath);
         Manifest manifest = JsonSerializer.Deserialize<Manifest>(json, JsonOptions)
-            ?? throw new InvalidDataException($"{filePath}: the manifest must not be null.");
+            ?? throw new ImageBuilderConfigurationException($"{filePath}: the manifest must not be null.");
 
         List<string> errors = Validate(manifest);
         if (errors.Count > 0)
         {
-            throw new InvalidDataException(
+            throw new ImageBuilderConfigurationException(
                 $"{filePath} has {errors.Count} error(s):{Environment.NewLine}{string.Join(Environment.NewLine, errors)}");
         }
 

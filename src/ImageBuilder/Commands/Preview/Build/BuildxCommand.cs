@@ -7,6 +7,7 @@ using System.CommandLine;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
@@ -41,7 +42,7 @@ internal sealed class BuildxCommand(
         if (options.Push)
         {
             string pushRegistry = registry
-                ?? throw new InvalidOperationException("No target registry is set."
+                ?? throw new ImageBuilderConfigurationException("No target registry is set."
                     + $" Specify {BuildxOptions.RegistryOverrideOption.Name} or set 'registry' in the manifest.");
 
             EnsureAllPlatformsHaveTags(buildSteps);
@@ -125,7 +126,7 @@ internal sealed class BuildxCommand(
 
         if (untaggedKeys.Length > 0)
         {
-            throw new InvalidOperationException($"""
+            throw new ImageBuilderConfigurationException($"""
                 Cannot push images:
                 {string.Join(Environment.NewLine, untaggedKeys.Select(key =>
                     $"Platform '{key}' has no tags. Pushing manifests by digest"
@@ -155,7 +156,7 @@ internal sealed class BuildxCommand(
 
         if (matchingKeys.Length == 0)
         {
-            throw new InvalidOperationException(
+            throw new ImageBuilderConfigurationException(
                 $"No platforms in the manifest match the local Docker platform '{localPlatform}'."
                 + $" Specify {BuildxOptions.KeyOption.Name} to select platforms explicitly.");
         }
@@ -194,7 +195,7 @@ internal sealed class BuildxCommand(
 
         if (missingDockerfilePaths.Count > 0)
         {
-            throw new FileNotFoundException($"""
+            throw new ImageBuilderConfigurationException($"""
                 Missing Dockerfile(s):
                 {string.Join(Environment.NewLine, missingDockerfilePaths.Distinct())}
                 """);

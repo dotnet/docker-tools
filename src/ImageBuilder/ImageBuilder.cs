@@ -6,6 +6,7 @@ using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Commands;
 using Microsoft.DotNet.ImageBuilder.Commands.Preview;
 using Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
+using Microsoft.DotNet.ImageBuilder.Commands.Preview.Publish;
 using Microsoft.DotNet.ImageBuilder.Commands.Signing;
 using Microsoft.DotNet.ImageBuilder.Configuration;
 using Microsoft.DotNet.ImageBuilder.Oras;
@@ -161,10 +162,13 @@ public static class ImageBuilder
             builder.Services.AddSingleton<DockerCli>();
             builder.Services.AddSingleton<RegistryAuthenticator>();
             builder.Services.AddSingleton<DockerImageBuilder>();
+            builder.Services.AddSingleton<ImageIndexCreator>();
+            builder.Services.AddSingleton<ImageCopier>();
             builder.Services.AddSingleton<ICommand, BuildxCommand>();
             builder.Services.AddSingleton<ICommand, GraphCommand>();
             builder.Services.AddSingleton<ICommand, ListCommand>();
             builder.Services.AddSingleton<ICommand, MergeCommand>();
+            builder.Services.AddSingleton<ICommand, PublishCommand>();
             builder.Services.AddSingleton<ICommand, TreeCommand>();
         }
 

@@ -209,7 +209,9 @@ public class GenerateBuildMatrixCommandTests
         dependentMatrix.Name.ShouldBe(parentMatrix.Name + "Dependent");
 
         BuildLegInfo parentLeg = parentMatrix.Legs.ShouldHaveSingleItem();
-        GetPaths(parentLeg).ShouldBe(new[] { builder, crossA, crossdeps, llvm }.Order().ToArray());
+        // Only the trunk that most leaves are built from is in the parent leg; cross-a is built in the same leg as the
+        // sanitizer image that's built from it.
+        GetPaths(parentLeg).ShouldBe(new[] { builder, crossdeps, llvm }.Order().ToArray());
         parentLeg.Variables.ShouldContain(("saveBuiltImages", "true"));
 
         // The dependent legs load the images saved by the parent leg, whose artifact is named after its leg name.
@@ -217,9 +219,9 @@ public class GenerateBuildMatrixCommandTests
         dependentMatrix.Legs.ShouldAllBe(leg => leg.Variables.Contains(new ValueTuple<string, string>("parentImagesLeg", parentLegName)));
 
         dependentMatrix.Legs.Count.ShouldBe(2);
-        dependentMatrix.Legs.Select(GetPaths).Select(paths => paths.ShouldHaveSingleItem())
+        dependentMatrix.Legs.Select(GetPaths).Select(paths => string.Join(' ', paths))
             .Order()
-            .ShouldBe(new[] { crossB, sanitizer }.Order().ToArray());
+            .ShouldBe(new[] { crossB, string.Join(' ', new[] { crossA, sanitizer }.Order()) }.Order().ToArray());
 
         // Leg names must be unique across both matrices since they name the image info artifacts.
         matrixInfos.SelectMany(matrix => matrix.Legs)

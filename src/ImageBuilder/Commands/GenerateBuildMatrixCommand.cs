@@ -173,9 +173,11 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
     }
 
     /// <summary>
-    /// Splits a dependency graph into the platforms that other platforms in the graph are built from (the parents) and
-    /// the remaining leaf platforms, grouped by Dockerfile. Returns false when splitting wouldn't add parallelism (fewer
-    /// than two leaf Dockerfiles) or when the graph involves custom leg groups, whose dependencies span whole subgraphs.
+    /// Splits a dependency graph into its trunk, the Dockerfiles that more than half of the graph's leaf Dockerfiles are
+    /// built from, and the remaining Dockerfiles grouped into branches that are connected without going through the trunk.
+    /// The trunk is built in one leg and each branch in its own dependent leg. Returns false when splitting wouldn't add
+    /// parallelism (no trunk or fewer than two branches) or when the graph involves custom leg groups, whose dependencies
+    /// span whole subgraphs.
     /// </summary>
     private bool TrySplitSubgraph(
         IEnumerable<PlatformInfo> subgraph,
@@ -192,24 +194,67 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
             return false;
         }
 
-        HashSet<PlatformInfo> parentSet = platforms
-            .SelectMany(platform => Manifest.GetParents(platform, platformGrouping))
-            .Where(platforms.Contains)
+        // A Dockerfile can be defined by more than one platform, so the graph is built over Dockerfiles.
+        Dictionary<string, HashSet<string>> parentDockerfiles = platforms
+            .GroupBy(platform => platform.Model.Dockerfile)
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .SelectMany(platform => Manifest.GetParents(platform, platformGrouping))
+                    .Where(platforms.Contains)
+                    .Select(parent => parent.Model.Dockerfile)
+                    .Where(parent => parent != group.Key)
+                    .ToHashSet());
+
+        Dictionary<string, List<string>> childDockerfiles = parentDockerfiles.Keys.ToDictionary(dockerfile => dockerfile, _ => new List<string>());
+        foreach ((string dockerfile, HashSet<string> dockerfileParents) in parentDockerfiles)
+        {
+            foreach (string parent in dockerfileParents)
+            {
+                childDockerfiles[parent].Add(dockerfile);
+            }
+        }
+
+        HashSet<string> leafDockerfiles = childDockerfiles.Where(entry => entry.Value.Count == 0).Select(entry => entry.Key).ToHashSet();
+        Dictionary<string, HashSet<string>> descendantLeaves = [];
+        HashSet<string> GetDescendantLeaves(string dockerfile)
+        {
+            if (!descendantLeaves.TryGetValue(dockerfile, out HashSet<string>? result))
+            {
+                result = leafDockerfiles.Contains(dockerfile)
+                    ? [dockerfile]
+                    : childDockerfiles[dockerfile].SelectMany(GetDescendantLeaves).ToHashSet();
+                descendantLeaves[dockerfile] = result;
+            }
+
+            return result;
+        }
+
+        HashSet<string> trunk = parentDockerfiles.Keys
+            .Where(dockerfile => !leafDockerfiles.Contains(dockerfile) && GetDescendantLeaves(dockerfile).Count * 2 > leafDockerfiles.Count)
             .ToHashSet();
 
-        if (parentSet.Count == 0)
+        if (trunk.Count == 0)
         {
             return false;
         }
 
-        // A Dockerfile can be defined by more than one platform; keep all of its platforms in the parent leg if any of
-        // them is a parent.
-        HashSet<string> parentDockerfiles = parentSet.Select(platform => platform.Model.Dockerfile).ToHashSet();
+        // Dockerfiles connected by a FROM that doesn't involve the trunk are built in the same branch.
+        Dictionary<string, string> branchRoots = parentDockerfiles.Keys.Where(dockerfile => !trunk.Contains(dockerfile)).ToDictionary(dockerfile => dockerfile);
+        string FindRoot(string dockerfile) =>
+            branchRoots[dockerfile] == dockerfile ? dockerfile : branchRoots[dockerfile] = FindRoot(branchRoots[dockerfile]);
+        foreach ((string dockerfile, HashSet<string> dockerfileParents) in parentDockerfiles.Where(entry => !trunk.Contains(entry.Key)))
+        {
+            foreach (string parent in dockerfileParents.Where(parent => !trunk.Contains(parent)))
+            {
+                branchRoots[FindRoot(dockerfile)] = FindRoot(parent);
+            }
+        }
 
-        parents = platforms.Where(platform => parentDockerfiles.Contains(platform.Model.Dockerfile)).ToList();
+        parents = platforms.Where(platform => trunk.Contains(platform.Model.Dockerfile)).ToList();
         leaves = platforms
-            .Where(platform => !parentDockerfiles.Contains(platform.Model.Dockerfile))
-            .GroupBy(platform => platform.Model.Dockerfile)
+            .Where(platform => !trunk.Contains(platform.Model.Dockerfile))
+            .GroupBy(platform => FindRoot(platform.Model.Dockerfile))
             .Select(group => group.ToList())
             .ToList();
 

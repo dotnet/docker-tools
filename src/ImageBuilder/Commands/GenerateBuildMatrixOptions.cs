@@ -71,9 +71,10 @@ public class GenerateBuildMatrixOptions : ManifestOptions, IFilterableOptions
 
     private static readonly Option<bool> SplitDependencyGraphOption = new("--split-dependency-graph")
     {
-        Description = "Build the parent images of a dependency graph in one leg and each leaf image in its own leg of a " +
-            "separate '<matrix>Dependent' matrix (platformDependencyGraph only). Dependent legs pull their parents from " +
-            "the build registry, so the parent legs must push."
+        Description = "Build the trunk of a dependency graph (the images most of its leaf images are built from) in one leg " +
+            "and each remaining branch in its own leg of a separate '<matrix>Dependent' matrix (platformDependencyGraph " +
+            "only). The trunk leg saves the images it builds (build --save-built-images) for the dependent legs to load " +
+            "(build --parent-images)."
     };
 
     public override IEnumerable<Option> GetCliOptions() =>

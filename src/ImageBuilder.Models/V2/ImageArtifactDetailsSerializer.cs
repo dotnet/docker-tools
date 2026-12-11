@@ -13,12 +13,12 @@ public static class ImageArtifactDetailsSerializer
     {
         string json = File.ReadAllText(filePath);
         ImageArtifactDetails details = JsonSerializer.Deserialize<ImageArtifactDetails>(json, JsonOptions)
-            ?? throw new InvalidDataException($"{filePath}: the image artifact details must not be null.");
+            ?? throw new ImageBuilderConfigurationException($"{filePath}: the image artifact details must not be null.");
 
         List<string> errors = Validate(details);
         if (errors.Count > 0)
         {
-            throw new InvalidDataException(
+            throw new ImageBuilderConfigurationException(
                 $"{filePath} has {errors.Count} error(s):{Environment.NewLine}{string.Join(Environment.NewLine, errors)}");
         }
 
@@ -33,6 +33,7 @@ public static class ImageArtifactDetailsSerializer
 
         HashSet<string> manifestDigests = details.Manifests.Values
             .Select(manifest => manifest.Digest)
+            .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
 
         foreach ((string key, ImageIndex index) in details.Indexes)

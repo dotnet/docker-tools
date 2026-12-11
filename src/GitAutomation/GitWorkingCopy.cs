@@ -1,6 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Diagnostics;
+using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.Extensions.Logging;
 
 namespace Microsoft.DotNet.GitAutomation;
@@ -131,12 +133,12 @@ public sealed class GitWorkingCopy(IProcessRunner processRunner, ILogger logger)
     {
         logger.LogDebug("Running: git {Args}", string.Join(' ', arguments));
 
-        ProcessResult result = await processRunner.RunAsync(
-            workingDirectory,
-            "git",
-            arguments,
-            environment,
-            cancellationToken);
+        ProcessTextOutput result = await processRunner.RunAsync(
+            fileName: "git",
+            arguments: arguments,
+            workingDirectory: workingDirectory,
+            environment: environment,
+            cancellationToken: cancellationToken);
 
         string output = result.StandardOutput;
         string error = result.StandardError;
@@ -152,10 +154,10 @@ public sealed class GitWorkingCopy(IProcessRunner processRunner, ILogger logger)
             logger.LogDebug("git stdout:{NewLine}{Output}", Environment.NewLine, output.Trim());
         }
 
-        if (result.ExitCode != 0)
+        if (result.ExitStatus.ExitCode != 0)
         {
             throw new InvalidOperationException(
-                $"Git command failed with exit code {result.ExitCode}.{Environment.NewLine}{error}");
+                $"Git command failed with exit code {result.ExitStatus.ExitCode}.{Environment.NewLine}{error}");
         }
 
         return output.Trim();

@@ -1,0 +1,3 @@
+FROM mcr.microsoft.com/windows/nanoserver:ltsc2025
+USER ContainerAdministrator
+RUN echo base > C:\base.txt

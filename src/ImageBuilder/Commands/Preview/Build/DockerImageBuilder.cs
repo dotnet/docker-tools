@@ -173,6 +173,7 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         if (shouldPush)
         {
             arguments.Add("--push");
+            arguments.Add("--pull");
         }
 
         if (noCache)

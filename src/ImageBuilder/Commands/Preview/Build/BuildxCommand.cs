@@ -133,21 +133,26 @@ internal sealed class BuildxCommand(
         Dictionary<string, string> buildContexts = [];
         foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
         {
-            if (!pushedResults.ContainsKey(dependencyKey))
+            if (!pushedResults.TryGetValue(dependencyKey, out BuildImageResult? parentResult))
             {
                 continue;
             }
 
             PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
             RepositoryLocation parentDestination = pushTarget.GetRepositoryLocation(parentEntry.Repo);
+            string? parentDigest = parentResult.ImageManifest.Digest;
 
             foreach (ImageReference canonicalReference in parentEntry.GetPlatformReferences())
             {
                 string canonicalText = canonicalReference.ToString();
                 string destinationText = parentDestination.WithTag(canonicalReference.Tag);
+                string pinnedDestination = !string.IsNullOrWhiteSpace(parentDigest)
+                    ? $"{destinationText}@{parentDigest}"
+                    : destinationText;
+
                 if (!string.Equals(canonicalText, destinationText, StringComparison.OrdinalIgnoreCase))
                 {
-                    buildContexts[canonicalText] = $"docker-image://{destinationText}";
+                    buildContexts[canonicalText] = $"docker-image://{pinnedDestination}";
                 }
             }
         }

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
@@ -43,27 +44,14 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
     {
-        List<string> arguments = ["build", "--platform", step.Platform];
-
-        if (noCache)
-        {
-            arguments.Add("--no-cache");
-        }
-
-        foreach (ImageReference imageReference in step.ImageReferences)
-        {
-            arguments.AddRange(["-t", imageReference.ToString()]);
-        }
-
-        arguments.AddRange(["-f", step.DockerfilePath]);
-
-        foreach ((string key, string value) in step.BuildArgs)
-        {
-            arguments.AddRange(["--build-arg", $"{key}={value}"]);
-        }
-
-        arguments.AddRange(dockerBuildOptions);
-        arguments.Add(step.BuildContextPath);
+        List<string> arguments = CreateBuildArguments(
+            step,
+            tags: step.ImageReferences.Select(reference => reference.ToString()).ToArray(),
+            buildContexts: new Dictionary<string, string>(),
+            noCache: noCache,
+            shouldPush: false,
+            dockerBuildOptions: dockerBuildOptions,
+            metadataFilePath: null);
 
         DockerCommandResult result = await dockerCli.RunAsync(
             arguments,
@@ -78,7 +66,208 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         };
     }
 
-    public async Task<ImageManifest> PushAsync(
+    public async Task<BuildImageResult> BuildAndPushAsync(
+        BuildStep step,
+        RegistryTarget pushTarget,
+        IReadOnlyDictionary<string, string> buildContexts,
+        bool noCache,
+        IReadOnlyList<string> dockerBuildOptions,
+        CancellationToken cancellationToken)
+    {
+        if (IsLinuxPlatform(step.Platform))
+        {
+            return await BuildAndPushLinuxAsync(
+                step,
+                pushTarget,
+                buildContexts,
+                noCache,
+                dockerBuildOptions,
+                cancellationToken);
+        }
+
+        await BuildAsync(step, noCache, dockerBuildOptions, cancellationToken);
+        ImageManifest pushedManifest = await PushAsync(step, pushTarget, cancellationToken);
+        return new BuildImageResult(pushedManifest, BaseImages: null);
+    }
+
+    private async Task<BuildImageResult> BuildAndPushLinuxAsync(
+        BuildStep step,
+        RegistryTarget pushTarget,
+        IReadOnlyDictionary<string, string> buildContexts,
+        bool noCache,
+        IReadOnlyList<string> dockerBuildOptions,
+        CancellationToken cancellationToken)
+    {
+        string destinationRepository = $"{pushTarget.RepoPrefix}{step.Repository}";
+        string[] destinationTags = step.ImageReferences
+            .Select(source => (source with
+            {
+                Registry = pushTarget.Registry,
+                Repository = destinationRepository
+            }).ToString())
+            .ToArray();
+
+        string metadataFilePath = Path.Combine(Path.GetTempPath(), $"imagebuilder-metadata-{Guid.NewGuid():N}.json");
+        List<string> arguments = CreateBuildArguments(
+            step,
+            tags: destinationTags,
+            buildContexts: buildContexts,
+            noCache: noCache,
+            shouldPush: true,
+            dockerBuildOptions: dockerBuildOptions,
+            metadataFilePath: metadataFilePath);
+
+        try
+        {
+            DockerCommandResult result = await dockerCli.RunAsync(
+                arguments,
+                environment: BuildEnvironment,
+                cancellationToken: cancellationToken);
+            result.EnsureSuccessExitCode();
+
+            BuildMetadataParseResult metadata = await ReadBuildMetadataFileAsync(
+                step.Key,
+                metadataFilePath,
+                cancellationToken);
+
+            string digest = !string.IsNullOrWhiteSpace(metadata.ContainerImageDigest)
+                ? metadata.ContainerImageDigest
+                : (await orasService.GetDescriptorAsync(destinationTags[0], cancellationToken)).Digest;
+
+            ImageManifest imageManifest = new()
+            {
+                Registry = pushTarget.Registry,
+                Repository = destinationRepository,
+                Digest = digest,
+                Tags = step.ImageReferences.Select(reference => reference.Tag).ToArray()
+            };
+
+            return new BuildImageResult(imageManifest, metadata.BaseImages);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(metadataFilePath))
+                {
+                    File.Delete(metadataFilePath);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static List<string> CreateBuildArguments(
+        BuildStep step,
+        IReadOnlyList<string> tags,
+        IReadOnlyDictionary<string, string> buildContexts,
+        bool noCache,
+        bool shouldPush,
+        IReadOnlyList<string> dockerBuildOptions,
+        string? metadataFilePath)
+    {
+        List<string> arguments = ["build", "--platform", step.Platform];
+
+        if (shouldPush)
+        {
+            arguments.Add("--push");
+        }
+
+        if (noCache)
+        {
+            arguments.Add("--no-cache");
+        }
+
+        foreach (string tag in tags)
+        {
+            arguments.AddRange(["-t", tag]);
+        }
+
+        arguments.AddRange(["-f", step.DockerfilePath]);
+
+        foreach ((string key, string value) in step.BuildArgs)
+        {
+            arguments.AddRange(["--build-arg", $"{key}={value}"]);
+        }
+
+        foreach ((string contextName, string contextSource) in buildContexts)
+        {
+            arguments.AddRange(["--build-context", $"{contextName}={contextSource}"]);
+        }
+
+        arguments.AddRange(dockerBuildOptions);
+
+        if (metadataFilePath is not null)
+        {
+            arguments.AddRange(["--metadata-file", metadataFilePath]);
+        }
+
+        arguments.Add(step.BuildContextPath);
+        return arguments;
+    }
+
+    private async Task<BuildMetadataParseResult> ReadBuildMetadataFileAsync(
+        PlatformKey platformKey,
+        string metadataFilePath,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(metadataFilePath))
+        {
+            string versionSummary = await GetDockerVersionSummaryAsync(cancellationToken);
+            throw new InvalidOperationException(
+                $"BuildKit did not write metadata file '{metadataFilePath}' for platform '{platformKey}'."
+                + $" Docker versions: {versionSummary}.");
+        }
+
+        string metadataJson = await File.ReadAllTextAsync(metadataFilePath, cancellationToken);
+        BuildMetadataParseResult parseResult = BuildMetadataParser.ParseBaseImages(metadataJson);
+        if (!parseResult.HasValidProvenance)
+        {
+            string versionSummary = await GetDockerVersionSummaryAsync(cancellationToken);
+            throw new InvalidOperationException(
+                $"BuildKit metadata for platform '{platformKey}' is missing valid provenance data."
+                + " This typically indicates a version mismatch between docker-buildx and the Docker daemon"
+                + " (for example, buildx < 0.26 talking to Docker Engine >= 29.3)."
+                + $" Docker versions: {versionSummary}.");
+        }
+
+        return parseResult;
+    }
+
+    private async Task<string> GetDockerVersionSummaryAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            DockerCommandResult dockerVersionResult = await dockerCli.RunAsync(
+                ["version", "--format", "client={{.Client.Version}}, server={{.Server.Version}}"],
+                logLevel: LogLevel.Debug,
+                cancellationToken: cancellationToken);
+            string dockerVersion = dockerVersionResult.ProcessOutput.ExitStatus.ExitCode == 0
+                ? dockerVersionResult.ProcessOutput.StandardOutput.Trim()
+                : "unknown";
+
+            DockerCommandResult buildxVersionResult = await dockerCli.RunAsync(
+                ["buildx", "version"],
+                logLevel: LogLevel.Debug,
+                cancellationToken: cancellationToken);
+            string buildxVersion = buildxVersionResult.ProcessOutput.ExitStatus.ExitCode == 0
+                ? buildxVersionResult.ProcessOutput.StandardOutput.Trim()
+                : "unknown";
+
+            return $"{dockerVersion}, buildx={buildxVersion}";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return "unavailable";
+        }
+    }
+
+    private static bool IsLinuxPlatform(string platform) =>
+        platform.StartsWith("linux/", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<ImageManifest> PushAsync(
         BuildStep step,
         RegistryTarget pushTarget,
         CancellationToken cancellationToken)

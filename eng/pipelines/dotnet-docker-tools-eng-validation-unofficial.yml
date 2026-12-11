@@ -207,6 +207,25 @@ extends:
             PublishConfiguration__RegistryAuthentication__1__ServiceConnection__ClientId: $(publish-test.serviceConnection.clientId)
             PublishConfiguration__RegistryAuthentication__1__ServiceConnection__TenantId: $(testTenant)
 
+        - pwsh: |
+            $ErrorActionPreference = 'Stop'
+            $imagebuilder = "$(Pipeline.Workspace)/imagebuilder/linux-x64/imagebuilder"
+            & $imagebuilder checkBaseImages src/ImageBuilder.Models.Examples/Tree/manifest.json `
+              --registry-override "$(acr-test.server)" `
+              --repo-prefix "public/buildx-validation/$(Build.BuildId)/"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          displayName: Check published Tree base images
+          env:
+            IMAGEBUILDER_PREVIEW: 1
+            SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+            PublishConfiguration__RegistryAuthentication__0__Server: $(acr-test.server)
+            PublishConfiguration__RegistryAuthentication__0__ResourceGroup: $(testResourceGroup)
+            PublishConfiguration__RegistryAuthentication__0__Subscription: $(testSubscription)
+            PublishConfiguration__RegistryAuthentication__0__ServiceConnection__Name: $(publish-test.serviceConnectionName)
+            PublishConfiguration__RegistryAuthentication__0__ServiceConnection__Id: $(publish-test.serviceConnection.id)
+            PublishConfiguration__RegistryAuthentication__0__ServiceConnection__ClientId: $(publish-test.serviceConnection.clientId)
+            PublishConfiguration__RegistryAuthentication__0__ServiceConnection__TenantId: $(testTenant)
+
         - task: 1ES.PublishPipelineArtifact@1
           displayName: Publish image artifact details
           inputs:

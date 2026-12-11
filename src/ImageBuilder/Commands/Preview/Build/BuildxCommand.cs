@@ -15,7 +15,8 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
 internal sealed class BuildxCommand(
     RegistryAuthenticator registryAuthenticator,
-    DockerImageBuilder dockerImageBuilder) : ICommand
+    DockerImageBuilder dockerImageBuilder,
+    ImageInfoMetadataService imageInfoMetadataService) : ICommand
 {
     public Command GetCliCommand()
     {
@@ -49,18 +50,27 @@ internal sealed class BuildxCommand(
             pushTarget = new RegistryTarget(registry: pushRegistry, repoPrefix: options.RepoPrefix);
         }
 
-        Dictionary<string, ImageManifest> imageManifests =
-            await BuildImagesAsync(registry, buildSteps, options, cancellationToken);
+        Dictionary<PlatformKey, BuildImageResult> buildResults =
+            await BuildImagesAsync(registry, dependencyGraph, buildSteps, pushTarget, options, cancellationToken);
 
-        if (pushTarget is not null)
-        {
-            imageManifests = await PushImagesAsync(buildSteps, pushTarget, cancellationToken);
-        }
+        Dictionary<string, ImageManifest> imageManifests = buildResults.ToDictionary(
+            pair => pair.Key.ToString(),
+            pair => pair.Value.ImageManifest);
 
         if (!string.IsNullOrWhiteSpace(options.OutputFilePath))
         {
             ImageArtifactDetails imageArtifactDetails = new() { Manifests = imageManifests };
             ImageArtifactDetailsIO.WriteFile(imageArtifactDetails, options.OutputFilePath);
+        }
+
+        if (pushTarget is not null)
+        {
+            await AttachImageInfoReferrersAsync(
+                buildSteps,
+                buildResults,
+                dependencyGraph,
+                pushTarget,
+                cancellationToken);
         }
     }
 
@@ -81,40 +91,129 @@ internal sealed class BuildxCommand(
             .ToList();
     }
 
-    private async Task<Dictionary<string, ImageManifest>> BuildImagesAsync(
+    private async Task<Dictionary<PlatformKey, BuildImageResult>> BuildImagesAsync(
         string? registry,
+        DependencyGraph dependencyGraph,
         IReadOnlyList<BuildStep> buildSteps,
+        RegistryTarget? pushTarget,
         BuildxOptions options,
         CancellationToken cancellationToken)
     {
         await using IAsyncDisposable _ = await registryAuthenticator.LoginAsync(registry, cancellationToken);
 
-        return await buildSteps
-            .ToAsyncEnumerable()
-            .Select(async (buildStep, ct) => (
-                Key: buildStep.Key.ToString(),
-                Manifest: await dockerImageBuilder.BuildAsync(
+        Dictionary<PlatformKey, BuildImageResult> results = [];
+        foreach (BuildStep buildStep in buildSteps)
+        {
+            results[buildStep.Key] = pushTarget is not null
+                ? await dockerImageBuilder.BuildAndPushAsync(
                     buildStep,
-                    options.NoCache,
+                    pushTarget,
+                    buildContexts: CreateDependencyBuildContexts(buildStep.Key, results, dependencyGraph, pushTarget),
+                    noCache: options.NoCache,
                     options.DockerBuildOptions,
-                    ct)))
-            .ToDictionaryAsync(pair => pair.Key, pair => pair.Manifest, cancellationToken: cancellationToken);
+                    cancellationToken)
+                : new BuildImageResult(
+                    await dockerImageBuilder.BuildAsync(
+                        buildStep,
+                        noCache: options.NoCache,
+                        options.DockerBuildOptions,
+                        cancellationToken),
+                    BaseImages: null);
+        }
+
+        return results;
     }
 
-    private async Task<Dictionary<string, ImageManifest>> PushImagesAsync(
+    private static Dictionary<string, string> CreateDependencyBuildContexts(
+        PlatformKey platformKey,
+        Dictionary<PlatformKey, BuildImageResult> pushedResults,
+        DependencyGraph dependencyGraph,
+        RegistryTarget pushTarget)
+    {
+        Dictionary<string, string> buildContexts = [];
+        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
+        {
+            if (!pushedResults.ContainsKey(dependencyKey))
+            {
+                continue;
+            }
+
+            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
+            RepositoryLocation parentDestination = pushTarget.GetRepositoryLocation(parentEntry.Repo);
+
+            foreach (ImageReference canonicalReference in parentEntry.GetPlatformReferences())
+            {
+                string canonicalText = canonicalReference.ToString();
+                string destinationText = parentDestination.WithTag(canonicalReference.Tag);
+                if (!string.Equals(canonicalText, destinationText, StringComparison.OrdinalIgnoreCase))
+                {
+                    buildContexts[canonicalText] = $"docker-image://{destinationText}";
+                }
+            }
+        }
+
+        return buildContexts;
+    }
+
+    private async Task AttachImageInfoReferrersAsync(
         IReadOnlyList<BuildStep> buildSteps,
+        Dictionary<PlatformKey, BuildImageResult> buildResults,
+        DependencyGraph dependencyGraph,
         RegistryTarget pushTarget,
         CancellationToken cancellationToken)
     {
-        // Log in again before pushing to refresh any token that may have expired during a long build.
-        await using IAsyncDisposable _ = await registryAuthenticator.LoginAsync(pushTarget.Registry, cancellationToken);
+        foreach (BuildStep step in buildSteps)
+        {
+            BuildImageResult buildResult = buildResults[step.Key];
+            if (buildResult.BaseImages is null)
+            {
+                continue;
+            }
 
-        return await buildSteps
-            .ToAsyncEnumerable()
-            .Select(async (step, ct) => (
-                Key: step.Key.ToString(),
-                Manifest: await dockerImageBuilder.PushAsync(step, pushTarget, ct)))
-            .ToDictionaryAsync(pair => pair.Key, pair => pair.Manifest, cancellationToken: cancellationToken);
+            Dictionary<string, string> normalizedBaseImages = RewriteStagingParentReferences(
+                step.Key,
+                buildResult.BaseImages,
+                dependencyGraph,
+                pushTarget);
+
+            ImageManifest pushedManifest = buildResult.ImageManifest;
+            string digestReference = $"{pushedManifest.Registry}/{pushedManifest.Repository}@{pushedManifest.Digest}";
+            await imageInfoMetadataService.AttachBaseImagesAsync(digestReference, normalizedBaseImages, cancellationToken);
+        }
+    }
+
+    private static Dictionary<string, string> RewriteStagingParentReferences(
+        PlatformKey platformKey,
+        IReadOnlyDictionary<string, string> capturedBaseImages,
+        DependencyGraph dependencyGraph,
+        RegistryTarget pushTarget)
+    {
+        Dictionary<string, string> stagingToCanonical = [];
+        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
+        {
+            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
+            RepositoryLocation stagingLocation = pushTarget.GetRepositoryLocation(parentEntry.Repo);
+
+            foreach (ImageReference canonicalReference in parentEntry.GetPlatformReferences())
+            {
+                string stagingReference = BuildMetadataParser.NormalizeImageReference(
+                    stagingLocation.WithTag(canonicalReference.Tag));
+                string canonical = BuildMetadataParser.NormalizeImageReference(
+                    (canonicalReference with { Registry = canonicalReference.Registry ?? pushTarget.Registry }).ToString());
+                stagingToCanonical[stagingReference] = canonical;
+            }
+        }
+
+        Dictionary<string, string> normalized = [];
+        foreach ((string imageReference, string digest) in capturedBaseImages)
+        {
+            string key = stagingToCanonical.TryGetValue(imageReference, out string? canonical)
+                ? canonical
+                : imageReference;
+            normalized[key] = digest;
+        }
+
+        return normalized;
     }
 
     private static void EnsureAllPlatformsHaveTags(IReadOnlyList<BuildStep> buildSteps)

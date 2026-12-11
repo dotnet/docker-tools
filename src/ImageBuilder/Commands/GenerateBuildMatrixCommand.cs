@@ -99,7 +99,10 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
     }
 
     private void AddDockerfilePathLegs(
-        BuildMatrixInfo matrix, IEnumerable<string> matrixNameParts, IGrouping<PlatformId, PlatformInfo> platformGrouping)
+        BuildMatrixInfo matrix,
+        BuildMatrixInfo dependentMatrix,
+        IEnumerable<string> matrixNameParts,
+        IGrouping<PlatformId, PlatformInfo> platformGrouping)
     {
         // Pass 1: Find direct dependencies from the Dockerfile's FROM statement
         IEnumerable<IEnumerable<PlatformInfo>> subgraphs = platformGrouping.GetCompleteSubgraphs(
@@ -117,29 +120,145 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
         Dictionary<string, BuildLegInfo> buildLegsByDockerfilePath = [];
         foreach (IEnumerable<PlatformInfo> subgraph in subgraphs)
         {
-            string[] dockerfilePaths = GetDockerfilePaths(subgraph).ToArray();
-            BuildLegInfo leg = new()
+            if (Options.SplitDependencyGraph &&
+                TrySplitSubgraph(subgraph, platformGrouping, out List<PlatformInfo> parents, out List<List<PlatformInfo>> leaves))
             {
-                Name = GetDockerfilePathLegName(dockerfilePaths, matrixNameParts)
-            };
+                BuildLegInfo parentLeg = AddDockerfilePathLeg(matrix, parents, matrixNameParts, platformGrouping, buildLegsByDockerfilePath);
+                parentLeg.Variables.Add(("saveBuiltImages", "true"));
+                string parentLegName = parentLeg.Variables.First(variable => variable.Name == "legName").Value;
 
-            // Validate that we don't end up with multiple legs building the same Dockerfile. This would lead to a conflict in
-            // image publishing.
-            foreach (string dockerfilePath in dockerfilePaths)
-            {
-                if (buildLegsByDockerfilePath.TryGetValue(dockerfilePath, out BuildLegInfo? legWithDuplicateDockerfile))
+                foreach (List<PlatformInfo> leaf in leaves)
                 {
-                    throw new InvalidOperationException($"Dockerfile '{dockerfilePath}' in leg '{leg.Name}' is already included in leg '{legWithDuplicateDockerfile.Name}'. A Dockerfile can only be built in a single leg.");
+                    BuildLegInfo leafLeg = AddDockerfilePathLeg(dependentMatrix, leaf, matrixNameParts, platformGrouping, buildLegsByDockerfilePath);
+                    leafLeg.Variables.Add(("parentImagesLeg", parentLegName));
                 }
+            }
+            else
+            {
+                AddDockerfilePathLeg(matrix, subgraph, matrixNameParts, platformGrouping, buildLegsByDockerfilePath);
+            }
+        }
+    }
 
-                buildLegsByDockerfilePath.Add(dockerfilePath, leg);
+    private static BuildLegInfo AddDockerfilePathLeg(
+        BuildMatrixInfo matrix,
+        IEnumerable<PlatformInfo> platforms,
+        IEnumerable<string> matrixNameParts,
+        IGrouping<PlatformId, PlatformInfo> platformGrouping,
+        Dictionary<string, BuildLegInfo> buildLegsByDockerfilePath)
+    {
+        string[] dockerfilePaths = GetDockerfilePaths(platforms).ToArray();
+        BuildLegInfo leg = new()
+        {
+            Name = GetDockerfilePathLegName(dockerfilePaths, matrixNameParts)
+        };
+
+        // Validate that we don't end up with multiple legs building the same Dockerfile. This would lead to a conflict in
+        // image publishing.
+        foreach (string dockerfilePath in dockerfilePaths)
+        {
+            if (buildLegsByDockerfilePath.TryGetValue(dockerfilePath, out BuildLegInfo? legWithDuplicateDockerfile))
+            {
+                throw new InvalidOperationException($"Dockerfile '{dockerfilePath}' in leg '{leg.Name}' is already included in leg '{legWithDuplicateDockerfile.Name}'. A Dockerfile can only be built in a single leg.");
             }
 
-            matrix.Legs.Add(leg);
-
-            AddImageBuilderPathsVariable(dockerfilePaths, leg);
-            AddCommonVariables(platformGrouping, subgraph, leg);
+            buildLegsByDockerfilePath.Add(dockerfilePath, leg);
         }
+
+        matrix.Legs.Add(leg);
+
+        AddImageBuilderPathsVariable(dockerfilePaths, leg);
+        AddCommonVariables(platformGrouping, platforms, leg);
+        return leg;
+    }
+
+    /// <summary>
+    /// Splits a dependency graph into its trunk, the Dockerfiles that more than half of the graph's leaf Dockerfiles are
+    /// built from, and the remaining Dockerfiles grouped into branches that are connected without going through the trunk.
+    /// The trunk is built in one leg and each branch in its own dependent leg. Returns false when splitting wouldn't add
+    /// parallelism (no trunk or fewer than two branches) or when the graph involves custom leg groups, whose dependencies
+    /// span whole subgraphs.
+    /// </summary>
+    private bool TrySplitSubgraph(
+        IEnumerable<PlatformInfo> subgraph,
+        IGrouping<PlatformId, PlatformInfo> platformGrouping,
+        out List<PlatformInfo> parents,
+        out List<List<PlatformInfo>> leaves)
+    {
+        List<PlatformInfo> platforms = subgraph.ToList();
+        parents = [];
+        leaves = [];
+
+        if (platforms.Any(platform => Options.CustomBuildLegGroups.Any(platform.CustomLegGroups.ContainsKey)))
+        {
+            return false;
+        }
+
+        // A Dockerfile can be defined by more than one platform, so the graph is built over Dockerfiles.
+        Dictionary<string, HashSet<string>> parentDockerfiles = platforms
+            .GroupBy(platform => platform.Model.Dockerfile)
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .SelectMany(platform => Manifest.GetParents(platform, platformGrouping))
+                    .Where(platforms.Contains)
+                    .Select(parent => parent.Model.Dockerfile)
+                    .Where(parent => parent != group.Key)
+                    .ToHashSet());
+
+        Dictionary<string, List<string>> childDockerfiles = parentDockerfiles.Keys.ToDictionary(dockerfile => dockerfile, _ => new List<string>());
+        foreach ((string dockerfile, HashSet<string> dockerfileParents) in parentDockerfiles)
+        {
+            foreach (string parent in dockerfileParents)
+            {
+                childDockerfiles[parent].Add(dockerfile);
+            }
+        }
+
+        HashSet<string> leafDockerfiles = childDockerfiles.Where(entry => entry.Value.Count == 0).Select(entry => entry.Key).ToHashSet();
+        Dictionary<string, HashSet<string>> descendantLeaves = [];
+        HashSet<string> GetDescendantLeaves(string dockerfile)
+        {
+            if (!descendantLeaves.TryGetValue(dockerfile, out HashSet<string>? result))
+            {
+                result = leafDockerfiles.Contains(dockerfile)
+                    ? [dockerfile]
+                    : childDockerfiles[dockerfile].SelectMany(GetDescendantLeaves).ToHashSet();
+                descendantLeaves[dockerfile] = result;
+            }
+
+            return result;
+        }
+
+        HashSet<string> trunk = parentDockerfiles.Keys
+            .Where(dockerfile => !leafDockerfiles.Contains(dockerfile) && GetDescendantLeaves(dockerfile).Count * 2 > leafDockerfiles.Count)
+            .ToHashSet();
+
+        if (trunk.Count == 0)
+        {
+            return false;
+        }
+
+        // Dockerfiles connected by a FROM that doesn't involve the trunk are built in the same branch.
+        Dictionary<string, string> branchRoots = parentDockerfiles.Keys.Where(dockerfile => !trunk.Contains(dockerfile)).ToDictionary(dockerfile => dockerfile);
+        string FindRoot(string dockerfile) =>
+            branchRoots[dockerfile] == dockerfile ? dockerfile : branchRoots[dockerfile] = FindRoot(branchRoots[dockerfile]);
+        foreach ((string dockerfile, HashSet<string> dockerfileParents) in parentDockerfiles.Where(entry => !trunk.Contains(entry.Key)))
+        {
+            foreach (string parent in dockerfileParents.Where(parent => !trunk.Contains(parent)))
+            {
+                branchRoots[FindRoot(dockerfile)] = FindRoot(parent);
+            }
+        }
+
+        parents = platforms.Where(platform => trunk.Contains(platform.Model.Dockerfile)).ToList();
+        leaves = platforms
+            .Where(platform => !trunk.Contains(platform.Model.Dockerfile))
+            .GroupBy(platform => FindRoot(platform.Model.Dockerfile))
+            .Select(group => group.ToList())
+            .ToList();
+
+        return leaves.Count >= 2;
     }
 
     private IEnumerable<IEnumerable<PlatformInfo>> GetCustomLegGroupingDependencies(
@@ -528,7 +647,12 @@ public class GenerateBuildMatrixCommand : ManifestCommand<GenerateBuildMatrixOpt
 
             if (Options.MatrixType == MatrixType.PlatformDependencyGraph)
             {
-                AddDockerfilePathLegs(matrix, matrixNameParts, platformGrouping);
+                BuildMatrixInfo dependentMatrix = new() { Name = FormatMatrixName([.. matrixNameParts, "dependent"]) };
+                AddDockerfilePathLegs(matrix, dependentMatrix, matrixNameParts, platformGrouping);
+                if (dependentMatrix.Legs.Count > 0)
+                {
+                    matrices.Add(dependentMatrix);
+                }
             }
             else if (Options.MatrixType == MatrixType.PlatformVersionedOs)
             {

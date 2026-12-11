@@ -65,6 +65,15 @@ internal sealed class DockerServiceCache(IDockerService inner) : IDockerService
     public bool LocalImageExists(string tag, bool isDryRun, CancellationToken cancellationToken) =>
         _localImageExistsCache.GetOrAdd(tag, _ => _inner.LocalImageExists(tag, isDryRun, cancellationToken));
 
+    public void SaveImages(IEnumerable<string> tags, string outputPath, bool isDryRun, CancellationToken cancellationToken) =>
+        _inner.SaveImages(tags, outputPath, isDryRun, cancellationToken);
+
+    public void LoadImages(string inputPath, bool isDryRun, CancellationToken cancellationToken)
+    {
+        _inner.LoadImages(inputPath, isDryRun, cancellationToken);
+        _localImageExistsCache.Clear();
+    }
+
     public void PullImage(string image, string? platform, bool isDryRun, CancellationToken cancellationToken)
     {
         _pulledImages.GetOrAdd(image, _ =>

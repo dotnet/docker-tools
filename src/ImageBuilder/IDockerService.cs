@@ -38,6 +38,10 @@ public interface IDockerService
 
     bool LocalImageExists(string tag, bool isDryRun, CancellationToken cancellationToken);
 
+    void SaveImages(IEnumerable<string> tags, string outputPath, bool isDryRun, CancellationToken cancellationToken);
+
+    void LoadImages(string inputPath, bool isDryRun, CancellationToken cancellationToken);
+
     long GetImageSize(string image, bool isDryRun, CancellationToken cancellationToken);
 
     DateTime GetCreatedDate(string image, bool isDryRun, CancellationToken cancellationToken);

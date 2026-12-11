@@ -3,6 +3,8 @@ parameters:
   name: null
   pool: {}
   customBuildLegGroupArgs: ""
+  # Splits dependency graphs into a parent leg and a leg per leaf image (build matrix only).
+  splitDependencyGraph: false
   isTestStage: false
   internalProjectName: null
   noCache: false
@@ -56,6 +58,10 @@ jobs:
       elseif ("$(pipelineDisabledCache)" -ne "true" -and "${{ parameters.noCache }}" -ne "true" -and "$(trimCachedImagesForMatrix)" -eq "true") {
         # If the pipeline isn't configured to disable the cache and a build variable hasn't been set to disable the cache
         $additionalGenerateBuildMatrixOptions = "$additionalGenerateBuildMatrixOptions --image-info $(versionsBasePath)$(imageInfoVersionsPath) --trim-cached-images"
+      }
+
+      if ("${{ parameters.splitDependencyGraph }}" -eq "true" -and "${{ parameters.isTestStage }}" -ne "true") {
+        $additionalGenerateBuildMatrixOptions = "$additionalGenerateBuildMatrixOptions --split-dependency-graph"
       }
 
       echo "##vso[task.setvariable variable=additionalGenerateBuildMatrixOptions]$additionalGenerateBuildMatrixOptions"

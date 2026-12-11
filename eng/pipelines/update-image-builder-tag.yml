@@ -56,7 +56,7 @@ jobs:
         }
 
         Write-Host "##[section]Running ImageBuilder.Updater"
-        & ./.dotnet/dotnet run `
+        & bash ./eng/common/dotnet.sh run `
             --no-build `
             --configuration Release `
             --project src/ImageBuilder.Updater/ImageBuilder.Updater.csproj `

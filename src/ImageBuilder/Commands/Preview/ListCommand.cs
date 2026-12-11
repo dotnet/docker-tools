@@ -8,7 +8,7 @@ using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-public class ListCommand(TextWriter output) : ICommand
+internal sealed class ListCommand(TextWriter output) : ICommand
 {
     private static readonly Argument<string> ManifestArgument = new("Manifest")
     {
@@ -19,7 +19,7 @@ public class ListCommand(TextWriter output) : ICommand
 
     public Command GetCliCommand()
     {
-        Command command = new("list", "Lists the tags in a V2 manifest (preview)")
+        Command command = new("list", "Lists the image and platform keys in a V2 manifest (preview)")
         {
             ManifestArgument
         };
@@ -28,27 +28,17 @@ public class ListCommand(TextWriter output) : ICommand
         return command;
     }
 
-    private void List(string manifestPath)
+    private void List(string manifestFilePath)
     {
-        Manifest manifest = ManifestSerializer.Load(manifestPath);
+        ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
 
-        foreach (ImageEntry imageEntry in manifest.GetAllImageEntries())
+        foreach (ImageEntry imageEntry in manifestFile.Manifest.GetAllImageEntries())
         {
             _output.WriteLine(imageEntry.Key);
 
-            foreach (ImageReference reference in imageEntry.GetSharedReferences())
-            {
-                _output.WriteLine($"- {reference}");
-            }
-
             foreach (PlatformEntry platformEntry in imageEntry.GetPlatformEntries())
             {
-                _output.WriteLine($"- {platformEntry.Key.Platform} ({platformEntry.ImagePlatform.Platform})");
-
-                foreach (ImageReference reference in platformEntry.GetPlatformReferences())
-                {
-                    _output.WriteLine($"  - {reference}");
-                }
+                _output.WriteLine(platformEntry.Key);
             }
         }
     }

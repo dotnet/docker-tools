@@ -3,9 +3,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using CsCheck;
+using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Tests.Models.V2;
@@ -31,7 +31,7 @@ public sealed class ImageArtifactDetailsMergeTests
     // manifests.
     private static readonly Gen<ImageArtifactDetails> GenValidImageArtifactDetails =
         from manifests in Gen.Dictionary(GenKey, GenImageManifest)[0, 5]
-        let manifestDigests = manifests.Values.Select(manifest => manifest.Digest).ToArray()
+        let manifestDigests = manifests.Values.Select(manifest => manifest.Digest).OfType<string>().ToArray()
         from indexes in Gen.Dictionary(GenKey, GenImageIndex(manifestDigests))[0, 3]
         select new ImageArtifactDetails { Manifests = manifests, Indexes = indexes };
 
@@ -87,7 +87,7 @@ public sealed class ImageArtifactDetailsMergeTests
                 ImageArtifactDetails.Merge(inputs);
                 return false;
             }
-            catch (InvalidDataException exception)
+            catch (ImageBuilderConfigurationException exception)
             {
                 return duplicateKeys.All(key => exception.Message.Contains($"'{key}'", StringComparison.Ordinal));
             }
@@ -105,7 +105,7 @@ public sealed class ImageArtifactDetailsMergeTests
         details.Manifests.Count > 0 || details.Indexes.Count > 0;
 
     private static ImageArtifactDetails Copy(ImageArtifactDetails details) =>
-        new() { Manifests = new(details.Manifests), Indexes = new(details.Indexes) };
+        new() { Manifests = [with(details.Manifests)], Indexes = [with(details.Indexes)] };
 
     private static IEnumerable<string> DuplicateKeys(IEnumerable<IEnumerable<string>> keysPerInput) =>
         keysPerInput

@@ -24,7 +24,7 @@ public class BuildCommand : ManifestCommand<BuildOptions>
     private readonly IAzureTokenCredentialProvider _tokenCredentialProvider;
     private readonly IImageCacheService _imageCacheService;
     private readonly ImageDigestCache _imageDigestCache;
-    private readonly HashSet<string> _processedTagNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _processedTagNames = [with(StringComparer.Ordinal)];
     private readonly HashSet<PlatformData> _builtPlatforms = [];
     private readonly Lazy<ImageNameResolverForBuild> _imageNameResolver;
     private readonly Lazy<string> _storageAccountToken;

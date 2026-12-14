@@ -128,6 +128,12 @@ public class DockerService : IDockerService
 
     public bool LocalImageExists(string tag, bool isDryRun, CancellationToken cancellationToken) => DockerHelper.LocalImageExists(tag, isDryRun, cancellationToken);
 
+    public void SaveImages(IEnumerable<string> tags, string outputPath, bool isDryRun, CancellationToken cancellationToken) =>
+        ExecuteHelper.Execute("docker", $"save -o {outputPath} {string.Join(' ', tags)}", isDryRun, cancellationToken);
+
+    public void LoadImages(string inputPath, bool isDryRun, CancellationToken cancellationToken) =>
+        ExecuteHelper.Execute("docker", $"load -i {inputPath}", isDryRun, cancellationToken);
+
     public long GetImageSize(string image, bool isDryRun, CancellationToken cancellationToken) => DockerHelper.GetImageSize(image, isDryRun, cancellationToken);
 
     public DateTime GetCreatedDate(string image, bool isDryRun, CancellationToken cancellationToken)

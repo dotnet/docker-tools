@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Azure.Core;
 using Microsoft.DotNet.ImageBuilder.Models.Image;
 using Microsoft.DotNet.ImageBuilder.ViewModel;
+using Newtonsoft.Json;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands;
 
@@ -34,6 +35,10 @@ public class BuildCommand : ManifestCommand<BuildOptions>
     /// This is specifically needed to support shared Dockerfile scenarios.
     /// </summary>
     private readonly Dictionary<string, string> _sourceDigestCopyLocationMapping = [];
+    private const string SavedImagesFileName = "images.tar";
+    private const string SavedDigestsFileName = "digests.json";
+
+    private readonly Dictionary<string, string> _parentDigestsFromOtherLegs = [];
 
     private ImageArtifactDetails? _imageArtifactDetails;
 
@@ -91,6 +96,7 @@ public class BuildCommand : ManifestCommand<BuildOptions>
         }
 
         await ExecuteWithDockerCredentialsAsync(PullBaseImagesAsync, cancellationToken);
+        await ExecuteWithDockerCredentialsAsync(LoadParentImagesAsync, cancellationToken);
         await BuildImagesAsync(cancellationToken);
 
         if (_processedTagNames.Count > 0 || _imageCacheService.HasAnyCachedPlatforms)
@@ -106,6 +112,7 @@ public class BuildCommand : ManifestCommand<BuildOptions>
 
         WriteBuildSummary();
         WriteBuiltImagesToOutputVar();
+        SaveBuiltImages(cancellationToken);
     }
 
     private async Task ExecuteWithDockerCredentialsAsync(Func<CancellationToken, Task> action, CancellationToken cancellationToken)
@@ -234,19 +241,24 @@ public class BuildCommand : ManifestCommand<BuildOptions>
         string? baseImageDigest = platform.BaseImageDigest;
         if (platform.BaseImageDigest is null && platform.PlatformInfo?.FinalStageFromImage is not null)
         {
-            if (!platformDataByTag.TryGetValue(platform.PlatformInfo.FinalStageFromImage, out PlatformData? basePlatformData))
+            if (platformDataByTag.TryGetValue(platform.PlatformInfo.FinalStageFromImage, out PlatformData? basePlatformData))
             {
-                throw new InvalidOperationException(
-                    $"Unable to find platform data for tag '{platform.PlatformInfo.FinalStageFromImage}'. " +
-                    "It's likely that the platforms are not ordered according to dependency.");
-            }
+                if (basePlatformData.Digest == null)
+                {
+                    throw new InvalidOperationException($"Digest for platform '{basePlatformData.GetIdentifier()}' has not been calculated yet.");
+                }
 
-            if (basePlatformData.Digest == null)
+                baseImageDigest = basePlatformData.Digest;
+            }
+            else
             {
-                throw new InvalidOperationException($"Digest for platform '{basePlatformData.GetIdentifier()}' has not been calculated yet.");
+                // A parent built by another leg (split dependency graph) has no platform data here.
+                baseImageDigest = _parentDigestsFromOtherLegs.TryGetValue(platform.PlatformInfo.FinalStageFromImage, out string? parentDigest)
+                    ? parentDigest
+                    : throw new InvalidOperationException(
+                        $"Unable to find platform data for tag '{platform.PlatformInfo.FinalStageFromImage}'. " +
+                        "It's likely that the platforms are not ordered according to dependency.");
             }
-
-            baseImageDigest = basePlatformData.Digest;
         }
 
         if (platform.PlatformInfo?.FinalStageFromImage is not null && baseImageDigest is not null)
@@ -723,6 +735,96 @@ public class BuildCommand : ManifestCommand<BuildOptions>
                 _dockerService.CreateTag(pullTag, fromImage, Options.IsDryRun, cancellationToken);
             }
         });
+    }
+
+    /// <summary>
+    /// Provides the internal FROM images that none of the Dockerfiles being built here produce. With a split dependency
+    /// graph matrix, the parent leg of the same run saved the images it built (see <see cref="SaveBuiltImages"/>); they
+    /// are loaded so that FROM resolves to them. Parents the parent leg didn't rebuild are unchanged from the published
+    /// images and are pulled.
+    /// </summary>
+    private async Task LoadParentImagesAsync(CancellationToken cancellationToken)
+    {
+        if (Options.ParentImagesPath is null)
+        {
+            return;
+        }
+
+        string imagesPath = Path.Combine(Options.ParentImagesPath, SavedImagesFileName);
+        if (File.Exists(imagesPath))
+        {
+            _logger.LogInformation("LOADING IMAGES BUILT BY THE PARENT LEG");
+            _dockerService.LoadImages(imagesPath, Options.IsDryRun, cancellationToken);
+        }
+
+        string digestsPath = Path.Combine(Options.ParentImagesPath, SavedDigestsFileName);
+        Dictionary<string, string> savedDigests = File.Exists(digestsPath)
+            ? JsonConvert.DeserializeObject<Dictionary<string, string>>(File.ReadAllText(digestsPath)) ?? []
+            : [];
+
+        HashSet<string> producedTags = Manifest.GetFilteredImages()
+            .SelectMany(image => image.FilteredPlatforms.SelectMany(platform => platform.Tags).Concat(image.SharedTags))
+            .Select(tag => tag.FullyQualifiedName)
+            .ToHashSet(StringComparer.Ordinal);
+
+        List<(string FromImage, string PlatformLabel)> parents = Manifest.GetFilteredPlatforms()
+            .SelectMany(platform => platform.InternalFromImages.Select(fromImage => (fromImage, platform.PlatformLabel)))
+            .Where(parent => !producedTags.Contains(parent.fromImage))
+            .DistinctBy(parent => parent.fromImage)
+            .ToList();
+
+        foreach ((string fromImage, string platformLabel) in parents)
+        {
+            if (!_dockerService.LocalImageExists(fromImage, Options.IsDryRun, cancellationToken) && !Options.IsSkipPullingEnabled)
+            {
+                _logger.LogInformation("Pulling '{FromImage}', which the parent leg didn't rebuild", fromImage);
+                _dockerService.PullImage(fromImage, platformLabel, Options.IsDryRun, cancellationToken);
+            }
+
+            string? digest = savedDigests.TryGetValue(fromImage, out string? savedDigest)
+                ? savedDigest
+                : await _imageDigestCache.GetLocalImageDigestAsync(fromImage, Options.IsDryRun, cancellationToken);
+            if (digest is not null)
+            {
+                _parentDigestsFromOtherLegs[fromImage] = digest;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Saves the images built here, and their digests when they were pushed, for the dependent legs of a split dependency
+    /// graph. Loaded images have no registry digests, so the digests are saved separately.
+    /// </summary>
+    private void SaveBuiltImages(CancellationToken cancellationToken)
+    {
+        if (Options.SaveBuiltImagesPath is null)
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(Options.SaveBuiltImagesPath);
+
+        Dictionary<string, string> digests = _builtPlatforms
+            .Where(platform => platform.Digest is not null && platform.PlatformInfo is not null)
+            .SelectMany(platform => platform.PlatformInfo!.Tags.Select(tag => (Tag: tag.FullyQualifiedName, Digest: platform.Digest!)))
+            .DistinctBy(entry => entry.Tag)
+            .ToDictionary(entry => entry.Tag, entry => entry.Digest);
+        File.WriteAllText(Path.Combine(Options.SaveBuiltImagesPath, SavedDigestsFileName), JsonHelper.SerializeObject(digests));
+
+        if (_processedTagNames.Count > 0)
+        {
+            _logger.LogInformation("SAVING BUILT IMAGES FOR DEPENDENT LEGS");
+            string imagesPath = Path.Combine(Options.SaveBuiltImagesPath, SavedImagesFileName);
+            _dockerService.SaveImages(_processedTagNames, imagesPath, Options.IsDryRun, cancellationToken);
+
+            // docker save creates the file readable only by its owner (root in the ImageBuilder container), but the
+            // pipeline agent uploads it.
+            if (!Options.IsDryRun && !OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(imagesPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            }
+        }
     }
 
     private IEnumerable<PlatformData> GetProcessedPlatforms() => _imageArtifactDetails?.Repos

@@ -156,6 +156,105 @@ public class GenerateBuildMatrixCommandTests
         imageBuilderPaths.ShouldBe(expectedPaths);
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task GenerateBuildMatrixCommand_SplitDependencyGraph(bool splitDependencyGraph)
+    {
+        using TempFolderContext tempFolderContext = TestHelper.UseTempFolder();
+        GenerateBuildMatrixCommand command = CreateCommand();
+        command.Options.Manifest = Path.Combine(tempFolderContext.Path, "manifest.json");
+        command.Options.MatrixType = MatrixType.PlatformDependencyGraph;
+        command.Options.SplitDependencyGraph = splitDependencyGraph;
+
+        // Mirrors a cross-build image graph: shared parents, leaves that use two of them (a builder stage and a final
+        // base) and a leaf built from another leaf.
+        string crossdeps = CreateDockerfile("crossdeps", tempFolderContext);
+        string llvm = CreateDockerfile("llvm", tempFolderContext, "crossdeps:tag");
+        string builder = CreateDockerfile("builder", tempFolderContext, "crossdeps:tag");
+        string crossA = CreateDockerfile("cross-a", tempFolderContext, "builder:tag", "llvm:tag");
+        string crossB = CreateDockerfile("cross-b", tempFolderContext, "builder:tag", "llvm:tag");
+        string sanitizer = CreateDockerfile("sanitizer", tempFolderContext, "cross-a:tag");
+
+        Manifest manifest = CreateManifest(
+            CreateRepo("crossdeps", CreateImage(CreatePlatform(crossdeps, ["tag"]))),
+            CreateRepo("llvm", CreateImage(CreatePlatform(llvm, ["tag"]))),
+            CreateRepo("builder", CreateImage(CreatePlatform(builder, ["tag"]))),
+            CreateRepo("cross-a", CreateImage(CreatePlatform(crossA, ["tag"]))),
+            CreateRepo("cross-b", CreateImage(CreatePlatform(crossB, ["tag"]))),
+            CreateRepo("sanitizer", CreateImage(CreatePlatform(sanitizer, ["tag"]))));
+        File.WriteAllText(command.Options.Manifest, JsonConvert.SerializeObject(manifest));
+
+        command.LoadManifest();
+        List<BuildMatrixInfo> matrixInfos = (await command.GenerateMatrixInfoAsync(TestContext?.CancellationToken ?? default)).ToList();
+
+        static string[] GetPaths(BuildLegInfo leg) =>
+            leg.Variables.First(variable => variable.Name == "imageBuilderPaths").Value
+                .Split("--path ", StringSplitOptions.RemoveEmptyEntries)
+                .Select(path => path.Trim())
+                .Order()
+                .ToArray();
+
+        if (!splitDependencyGraph)
+        {
+            BuildLegInfo leg = matrixInfos.ShouldHaveSingleItem().Legs.ShouldHaveSingleItem();
+            GetPaths(leg).ShouldBe(new[] { builder, crossA, crossB, crossdeps, llvm, sanitizer }.Order().ToArray());
+            leg.Variables.ShouldNotContain(variable => variable.Name == "saveBuiltImages" || variable.Name == "parentImagesLeg");
+            return;
+        }
+
+        matrixInfos.Count.ShouldBe(2);
+        BuildMatrixInfo parentMatrix = matrixInfos[0];
+        BuildMatrixInfo dependentMatrix = matrixInfos[1];
+        dependentMatrix.Name.ShouldBe(parentMatrix.Name + "Dependent");
+
+        BuildLegInfo parentLeg = parentMatrix.Legs.ShouldHaveSingleItem();
+        // Only the trunk that most leaves are built from is in the parent leg; cross-a is built in the same leg as the
+        // sanitizer image that's built from it.
+        GetPaths(parentLeg).ShouldBe(new[] { builder, crossdeps, llvm }.Order().ToArray());
+        parentLeg.Variables.ShouldContain(("saveBuiltImages", "true"));
+
+        // The dependent legs load the images saved by the parent leg, whose artifact is named after its leg name.
+        string parentLegName = parentLeg.Variables.First(variable => variable.Name == "legName").Value;
+        dependentMatrix.Legs.ShouldAllBe(leg => leg.Variables.Contains(new ValueTuple<string, string>("parentImagesLeg", parentLegName)));
+
+        dependentMatrix.Legs.Count.ShouldBe(2);
+        dependentMatrix.Legs.Select(GetPaths).Select(paths => string.Join(' ', paths))
+            .Order()
+            .ShouldBe(new[] { crossB, string.Join(' ', new[] { crossA, sanitizer }.Order()) }.Order().ToArray());
+
+        // Leg names must be unique across both matrices since they name the image info artifacts.
+        matrixInfos.SelectMany(matrix => matrix.Legs)
+            .Select(leg => leg.Variables.First(variable => variable.Name == "legName").Value)
+            .ShouldBeUnique();
+    }
+
+    [TestMethod]
+    public async Task GenerateBuildMatrixCommand_SplitDependencyGraph_SingleLeafIsNotSplit()
+    {
+        using TempFolderContext tempFolderContext = TestHelper.UseTempFolder();
+        GenerateBuildMatrixCommand command = CreateCommand();
+        command.Options.Manifest = Path.Combine(tempFolderContext.Path, "manifest.json");
+        command.Options.MatrixType = MatrixType.PlatformDependencyGraph;
+        command.Options.SplitDependencyGraph = true;
+
+        string runtimeDeps = CreateDockerfile("runtime-deps", tempFolderContext);
+        string runtime = CreateDockerfile("runtime", tempFolderContext, "runtime-deps:tag");
+        string sdk = CreateDockerfile("sdk", tempFolderContext, "runtime:tag");
+
+        Manifest manifest = CreateManifest(
+            CreateRepo("runtime-deps", CreateImage(CreatePlatform(runtimeDeps, ["tag"]))),
+            CreateRepo("runtime", CreateImage(CreatePlatform(runtime, ["tag"]))),
+            CreateRepo("sdk", CreateImage(CreatePlatform(sdk, ["tag"]))));
+        File.WriteAllText(command.Options.Manifest, JsonConvert.SerializeObject(manifest));
+
+        command.LoadManifest();
+        IEnumerable<BuildMatrixInfo> matrixInfos = await command.GenerateMatrixInfoAsync(TestContext?.CancellationToken ?? default);
+
+        // Splitting a chain with a single leaf adds no parallelism, so the graph stays in one leg.
+        matrixInfos.ShouldHaveSingleItem().Legs.ShouldHaveSingleItem();
+    }
+
     private static void SetCacheResult(Mock<IImageCacheService> imageCacheServiceMock, string dockerfilePath, ImageCacheState cacheState)
     {
         imageCacheServiceMock

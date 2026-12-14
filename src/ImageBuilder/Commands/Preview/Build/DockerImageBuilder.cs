@@ -47,7 +47,7 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         List<string> arguments = CreateBuildArguments(
             step,
             tags: step.ImageReferences.Select(reference => reference.ToString()).ToArray(),
-            buildContexts: new Dictionary<string, string>(),
+            stagedParentImages: new Dictionary<string, string>(),
             noCache: noCache,
             shouldPush: false,
             dockerBuildOptions: dockerBuildOptions,
@@ -69,7 +69,7 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
     public async Task<BuildImageResult> BuildAndPushAsync(
         BuildStep step,
         RegistryTarget pushTarget,
-        IReadOnlyDictionary<string, string> buildContexts,
+        IReadOnlyDictionary<string, string> stagedParentImages,
         bool noCache,
         IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
@@ -79,21 +79,26 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
             return await BuildAndPushLinuxAsync(
                 step,
                 pushTarget,
-                buildContexts,
+                stagedParentImages,
                 noCache,
                 dockerBuildOptions,
                 cancellationToken);
         }
-
-        await BuildAsync(step, noCache, dockerBuildOptions, cancellationToken);
-        ImageManifest pushedManifest = await PushAsync(step, pushTarget, cancellationToken);
-        return new BuildImageResult(pushedManifest, BaseImages: null);
+        else
+        {
+            // Windows uses the classic Docker builder, which does not support BuildKit flags
+            // (--push, --build-context, --metadata-file). Build locally with canonical manifest
+            // tags so downstream FROM lines resolve from the local daemon, then tag and push.
+            await BuildAsync(step, noCache, dockerBuildOptions, cancellationToken);
+            ImageManifest pushedManifest = await PushAsync(step, pushTarget, cancellationToken);
+            return new BuildImageResult(pushedManifest, BaseImages: null);
+        }
     }
 
     private async Task<BuildImageResult> BuildAndPushLinuxAsync(
         BuildStep step,
         RegistryTarget pushTarget,
-        IReadOnlyDictionary<string, string> buildContexts,
+        IReadOnlyDictionary<string, string> stagedParentImages,
         bool noCache,
         IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
@@ -111,7 +116,7 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         List<string> arguments = CreateBuildArguments(
             step,
             tags: destinationTags,
-            buildContexts: buildContexts,
+            stagedParentImages: stagedParentImages,
             noCache: noCache,
             shouldPush: true,
             dockerBuildOptions: dockerBuildOptions,
@@ -148,10 +153,7 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         {
             try
             {
-                if (File.Exists(metadataFilePath))
-                {
-                    File.Delete(metadataFilePath);
-                }
+                File.Delete(metadataFilePath);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -162,7 +164,7 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
     private static List<string> CreateBuildArguments(
         BuildStep step,
         IReadOnlyList<string> tags,
-        IReadOnlyDictionary<string, string> buildContexts,
+        IReadOnlyDictionary<string, string> stagedParentImages,
         bool noCache,
         bool shouldPush,
         IReadOnlyList<string> dockerBuildOptions,
@@ -173,6 +175,9 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         if (shouldPush)
         {
             arguments.Add("--push");
+            // Force BuildKit to resolve base images from the registry rather than the local daemon.
+            // On classic overlay2 daemons, resolving locally records the local image config ID in
+            // provenance materials instead of the pushed registry manifest digest.
             arguments.Add("--pull");
         }
 
@@ -193,9 +198,11 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
             arguments.AddRange(["--build-arg", $"{key}={value}"]);
         }
 
-        foreach ((string contextName, string contextSource) in buildContexts)
+        // Redirect canonical FROM references to the newly pushed staging image pinned by digest
+        // so Dockerfiles can keep canonical FROM lines while BuildKit records real registry digests.
+        foreach ((string canonicalImage, string stagedImage) in stagedParentImages)
         {
-            arguments.AddRange(["--build-context", $"{contextName}={contextSource}"]);
+            arguments.AddRange(["--build-context", $"{canonicalImage}=docker-image://{stagedImage}"]);
         }
 
         arguments.AddRange(dockerBuildOptions);
@@ -214,15 +221,20 @@ internal sealed class DockerImageBuilder(IOrasService orasService, DockerCli doc
         string metadataFilePath,
         CancellationToken cancellationToken)
     {
-        if (!File.Exists(metadataFilePath))
+        string metadataJson;
+        try
+        {
+            metadataJson = File.ReadAllText(metadataFilePath);
+        }
+        catch (FileNotFoundException ex)
         {
             string versionSummary = await GetDockerVersionSummaryAsync(cancellationToken);
             throw new InvalidOperationException(
                 $"BuildKit did not write metadata file '{metadataFilePath}' for platform '{platformKey}'."
-                + $" Docker versions: {versionSummary}.");
+                + $" Docker versions: {versionSummary}.",
+                ex);
         }
 
-        string metadataJson = await File.ReadAllTextAsync(metadataFilePath, cancellationToken);
         BuildMetadataParseResult parseResult = BuildMetadataParser.ParseBaseImages(metadataJson);
         if (!parseResult.HasValidProvenance)
         {

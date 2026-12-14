@@ -108,7 +108,7 @@ internal sealed class BuildxCommand(
                 ? await dockerImageBuilder.BuildAndPushAsync(
                     buildStep,
                     pushTarget,
-                    buildContexts: CreateDependencyBuildContexts(buildStep.Key, results, dependencyGraph, pushTarget),
+                    stagedParentImages: GetStagedParentImages(buildStep.Key, results, dependencyGraph, pushTarget),
                     noCache: options.NoCache,
                     options.DockerBuildOptions,
                     cancellationToken)
@@ -124,40 +124,46 @@ internal sealed class BuildxCommand(
         return results;
     }
 
-    private static Dictionary<string, string> CreateDependencyBuildContexts(
+    private static Dictionary<string, string> GetStagedParentImages(
         PlatformKey platformKey,
         Dictionary<PlatformKey, BuildImageResult> pushedResults,
         DependencyGraph dependencyGraph,
         RegistryTarget pushTarget)
     {
-        Dictionary<string, string> buildContexts = [];
+        // Map each DependsOn parent's canonical FROM reference to the staging tag@digest it was
+        // just pushed to. Linux BuildKit uses this via --build-context so downstream Dockerfiles
+        // can keep canonical FROM lines while pulling the freshly pushed parent from staging.
+        Dictionary<string, string> stagedParentImages = [];
         foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
         {
+            // Dependencies not built in this run are assumed to already exist at their canonical reference.
             if (!pushedResults.TryGetValue(dependencyKey, out BuildImageResult? parentResult))
             {
                 continue;
             }
 
             PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
-            RepositoryLocation parentDestination = pushTarget.GetRepositoryLocation(parentEntry.Repo);
-            string? parentDigest = parentResult.ImageManifest.Digest;
+            RepositoryLocation stagedLocation = pushTarget.GetRepositoryLocation(parentEntry.Repo);
+            string? pushedDigest = parentResult.ImageManifest.Digest;
 
             foreach (ImageReference canonicalReference in parentEntry.GetPlatformReferences())
             {
                 string canonicalText = canonicalReference.ToString();
-                string destinationText = parentDestination.WithTag(canonicalReference.Tag);
-                string pinnedDestination = !string.IsNullOrWhiteSpace(parentDigest)
-                    ? $"{destinationText}@{parentDigest}"
-                    : destinationText;
-
-                if (!string.Equals(canonicalText, destinationText, StringComparison.OrdinalIgnoreCase))
+                string stagedTag = stagedLocation.WithTag(canonicalReference.Tag);
+                if (string.Equals(canonicalText, stagedTag, StringComparison.OrdinalIgnoreCase))
                 {
-                    buildContexts[canonicalText] = $"docker-image://{pinnedDestination}";
+                    continue;
                 }
+
+                // Pin by digest so BuildKit resolves the exact manifest we just pushed rather than
+                // hitting a stale local cache or tag race.
+                stagedParentImages[canonicalText] = !string.IsNullOrWhiteSpace(pushedDigest)
+                    ? $"{stagedTag}@{pushedDigest}"
+                    : stagedTag;
             }
         }
 
-        return buildContexts;
+        return stagedParentImages;
     }
 
     private async Task AttachImageInfoReferrersAsync(

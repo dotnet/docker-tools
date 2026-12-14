@@ -117,7 +117,7 @@ internal static class BuildMetadataParser
             return null;
         }
 
-        return DockerImageReference.Normalize(source);
+        return ImageName.Normalize(source);
     }
 
     private static string? ConvertDockerPurlToReference(string purl)
@@ -194,6 +194,6 @@ internal static class BuildMetadataParser
                 ? $"{decodedPath}@{digestQualifier.ToLowerInvariant()}"
                 : $"{decodedPath}:latest";
 
-        return DockerImageReference.Normalize(rawReference);
+        return ImageName.Normalize(rawReference);
     }
 }

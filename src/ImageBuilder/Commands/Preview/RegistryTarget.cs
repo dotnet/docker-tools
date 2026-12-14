@@ -20,6 +20,40 @@ internal sealed record RegistryTarget
     public RepositoryLocation GetRepositoryLocation(Repo repo) =>
         new(registry: Registry, repository: $"{RepoPrefix}{repo.Name}");
 
+    public static string? GetRegistry(Manifest manifest, string? registryOverride)
+    {
+        if (!string.IsNullOrWhiteSpace(registryOverride))
+        {
+            return NormalizeRegistry(registryOverride);
+        }
+
+        if (!string.IsNullOrWhiteSpace(manifest.Registry))
+        {
+            return NormalizeRegistry(manifest.Registry);
+        }
+
+        return null;
+    }
+
     public static string NormalizeRegistry(string registry) =>
         registry.TrimEnd('/').ToLowerInvariant();
+}
+
+internal readonly record struct RepositoryLocation
+{
+    public RepositoryLocation(string registry, string repository)
+    {
+        Registry = RegistryTarget.NormalizeRegistry(registry);
+        Repository = repository;
+    }
+
+    public string Registry { get; }
+
+    public string Repository { get; }
+
+    public string WithTag(string tag) => $"{Registry}/{Repository}:{tag}";
+
+    public string WithDigest(string digest) => $"{Registry}/{Repository}@{digest}";
+
+    public override string ToString() => $"{Registry}/{Repository}";
 }

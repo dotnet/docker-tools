@@ -81,8 +81,8 @@ internal sealed class ParentImageReferenceMap(
         foreach (ImageReference manifestReference in parentEntry.GetPlatformReferences())
         {
             yield return new ParentReferencePair(
-                CanonicalReference: DockerImageReference.Normalize(manifestReference.ToString()),
-                TargetReference: DockerImageReference.Normalize(targetLocation.WithTag(manifestReference.Tag)));
+                CanonicalReference: ImageName.Normalize(manifestReference.ToString()),
+                TargetReference: ImageName.Normalize(targetLocation.WithTag(manifestReference.Tag)));
         }
     }
 }

@@ -9,13 +9,15 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
+using Microsoft.DotNet.ImageBuilder.Oras;
+using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Publish;
 
 internal sealed class PublishCommand(
-    RegistryAuthenticator registryAuthenticator,
-    ImageIndexCreator imageIndexCreator,
-    ImageCopier imageCopier,
+    DockerCli dockerCli,
+    IOrasService orasService,
+    ICopyImageService copyImageService,
     ILogger<PublishCommand> logger) : ICommand
 {
     private const int MaxConcurrency = 8;
@@ -31,11 +33,14 @@ internal sealed class PublishCommand(
     private async Task ExecuteAsync(PublishOptions options, CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(options.ManifestFilePath);
-        string destinationRegistry = manifestFile.Manifest.GetRegistry(options.RegistryOverride)
+
+        string destinationRegistry = RegistryTarget.GetRegistry(manifestFile.Manifest, options.RegistryOverride)
             ?? throw new ImageBuilderConfigurationException("No target registry is set."
                 + $" Specify {PublishOptions.RegistryOverrideOption.Name} or set 'registry' in the manifest.");
+
         ImageArtifactDetails artifactDetails = LoadAndMergeImageArtifactDetails(options.InputDirectoryPath);
-        PublishPlan publishPlan = PublishPlanner.CreatePlan(
+
+        PublishPlan publishPlan = PublishPlan.Create(
             manifestFile.Manifest,
             artifactDetails,
             new RegistryTarget(registry: destinationRegistry, repoPrefix: options.RepoPrefix));
@@ -46,41 +51,31 @@ internal sealed class PublishCommand(
         IReadOnlyList<StagedImageIndex> stagedImageIndexes =
             await StageImageIndexesAsync(publishPlan.PendingImageIndexes, cancellationToken);
 
-        Dictionary<string, ImageManifest> publishedImageManifests = await CopyAllAsync(
-            publishPlan.StagedImageManifests,
-            imageCopier.CopyImageManifestAsync,
-            cancellationToken);
+        await CopyArtifactsAsync(publishPlan.StagedImageManifests, cancellationToken);
 
-        Dictionary<string, ImageIndex> publishedImageIndexes = await CopyAllAsync(
-            [.. stagedImageIndexes, .. publishPlan.StagedImageIndexes],
-            imageCopier.CopyImageIndexAsync,
-            cancellationToken);
+        List<StagedImageIndex> allStagedImageIndexes = [.. stagedImageIndexes, .. publishPlan.StagedImageIndexes];
+        await CopyArtifactsAsync(allStagedImageIndexes, cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(options.OutputFilePath))
         {
             ImageArtifactDetails publishedArtifactDetails = new()
             {
-                Manifests = publishedImageManifests,
-                Indexes = publishedImageIndexes,
+                Manifests = publishPlan.StagedImageManifests.ToDictionary(
+                    manifest => manifest.Key.ToString(),
+                    manifest => manifest.ToImageManifest()),
+                Indexes = allStagedImageIndexes.ToDictionary(
+                    index => index.Key.ToString(),
+                    index => index.ToImageIndex()),
             };
-            FileInfo writtenFile = ImageArtifactDetailsIO.WriteFile(publishedArtifactDetails, options.OutputFilePath);
+
+            FileInfo writtenFile = ImageArtifactDetailsSerializer.Save(publishedArtifactDetails, options.OutputFilePath);
             logger.LogInformation("Wrote published image artifact details to {OutputPath}", writtenFile.FullName);
         }
     }
 
     private ImageArtifactDetails LoadAndMergeImageArtifactDetails(string inputDirectoryPath)
     {
-        string fullInputDirectoryPath = Path.GetFullPath(inputDirectoryPath);
-        string[] inputFilePaths = Directory
-            .EnumerateFiles(fullInputDirectoryPath, "*.json", SearchOption.AllDirectories)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-
-        if (inputFilePaths.Length == 0)
-        {
-            throw new ImageBuilderConfigurationException(
-                $"No JSON image artifact details files were found in '{fullInputDirectoryPath}'.");
-        }
+        string[] inputFilePaths = ImageArtifactDetailsSerializer.FindJsonFiles(inputDirectoryPath);
 
         List<ImageArtifactDetails> artifactDetails = [];
         foreach (string inputFilePath in inputFilePaths)
@@ -99,153 +94,118 @@ internal sealed class PublishCommand(
         List<StagedImageIndex> stagedImageIndexes = [];
 
         // Groups by normalized staging registry (typically one) sequentially so each Docker login session is scoped cleanly.
-        foreach (IGrouping<string, PendingImageIndex> group in pendingImageIndexes.GroupBy(pendingImageIndex => pendingImageIndex.Staging.Registry))
+        IEnumerable<IGrouping<string, PendingImageIndex>> pendingIndexesByRegistry =
+            pendingImageIndexes.GroupBy(pendingImageIndex => pendingImageIndex.Staging.Registry);
+
+        foreach (IGrouping<string, PendingImageIndex> registryGroup in pendingIndexesByRegistry)
         {
-            await using IAsyncDisposable _ = await registryAuthenticator.LoginAsync(group.Key, cancellationToken);
+            await using IAsyncDisposable _ = await dockerCli.LoginAsync(registryGroup.Key, cancellationToken);
 
-            (List<(PendingImageIndex Item, StagedImageIndex Result)> succeeded, List<(PendingImageIndex Item, Exception Exception)> failures) =
-                await RunConcurrentlyAsync(group, StageImageIndexAsync, cancellationToken);
+            (List<StagedImageIndex> succeeded, List<(PendingImageIndex Item, Exception Exception)> failures) =
+                await TaskHelper.RunConcurrentlyAsync(
+                    registryGroup,
+                    MaxConcurrency,
+                    async (pendingImageIndex, ct) =>
+                    {
+                        logger.LogInformation(
+                            "Creating image index {Repository} [{Tags}] from {PlatformCount} platform(s)",
+                            pendingImageIndex.Staging,
+                            string.Join(", ", pendingImageIndex.Tags),
+                            pendingImageIndex.ManifestDigests.Count);
 
-            if (failures.Count > 0)
-            {
-                throw CreateImageIndexCreationFailureException(failures);
-            }
+                        string[] tagReferences = pendingImageIndex.Tags.Select(pendingImageIndex.Staging.WithTag).ToArray();
+                        string[] manifestReferences = pendingImageIndex.ManifestDigests.Select(pendingImageIndex.Staging.WithDigest).ToArray();
 
-            stagedImageIndexes.AddRange(succeeded.Select(entry => entry.Result));
+                        await dockerCli.CreateImageIndexAsync(
+                            tagReferences: tagReferences,
+                            manifestReferences: manifestReferences,
+                            cancellationToken: ct);
+
+                        Descriptor descriptor = await orasService.GetDescriptorAsync(tagReferences[0], ct);
+                        return StagedImageIndex.FromPending(pendingImageIndex, descriptor.Digest);
+                    },
+                    cancellationToken);
+
+            ThrowIfFailed(
+                operationDescription: "create image index",
+                failures: failures,
+                describeItem: pending => $"'{pending.Key}' -> '{pending.Staging}' [{string.Join(", ", pending.Tags)}]");
+
+            stagedImageIndexes.AddRange(succeeded);
         }
 
         return stagedImageIndexes;
     }
 
-    private InvalidOperationException CreateImageIndexCreationFailureException(
-        List<(PendingImageIndex PendingImageIndex, Exception Exception)> failures)
-    {
-        foreach ((PendingImageIndex pendingImageIndex, Exception exception) in failures)
-        {
-            logger.LogError(
-                exception,
-                "Failed to create image index '{Key}' -> '{Staging}' [{Tags}]",
-                pendingImageIndex.Key,
-                pendingImageIndex.Staging,
-                string.Join(", ", pendingImageIndex.Tags));
-        }
-
-        return new InvalidOperationException($"""
-            Failed to create {failures.Count} image index(es):
-            {string.Join(
-                Environment.NewLine,
-                failures.Select(failure =>
-                    $"- '{failure.PendingImageIndex.Key}' -> '{failure.PendingImageIndex.Staging}' [{string.Join(", ", failure.PendingImageIndex.Tags)}]: {failure.Exception.Message}"))}
-            """);
-    }
-
-    private async Task<StagedImageIndex> StageImageIndexAsync(
-        PendingImageIndex pendingImageIndex,
+    private async Task CopyArtifactsAsync(
+        IReadOnlyList<IStagedArtifact> stagedArtifacts,
         CancellationToken cancellationToken)
     {
-        string digest = await imageIndexCreator.CreateImageIndexAsync(
-            repository: pendingImageIndex.Staging,
-            tags: pendingImageIndex.Tags,
-            manifestDigests: pendingImageIndex.ManifestDigests,
-            cancellationToken: cancellationToken);
+        List<(IStagedArtifact Item, Exception Exception)> failures = await TaskHelper.RunConcurrentlyAsync(
+            stagedArtifacts,
+            MaxConcurrency,
+            CopyArtifactAsync,
+            cancellationToken);
 
-        return new StagedImageIndex(
-            Key: pendingImageIndex.Key,
-            Source: pendingImageIndex.Staging,
-            Destination: pendingImageIndex.Destination,
-            Digest: digest,
-            Tags: pendingImageIndex.Tags,
-            ManifestDigests: pendingImageIndex.ManifestDigests);
+        ThrowIfFailed(
+            operationDescription: "copy image",
+            failures: failures,
+            describeItem: artifact => $"'{artifact.Source.WithDigest(artifact.Digest)}' -> '{artifact.Destination}' [{string.Join(", ", artifact.Tags)}]");
     }
 
-    private async Task<Dictionary<string, TPublished>> CopyAllAsync<TStaged, TPublished>(
-        IReadOnlyList<TStaged> stagedItems,
-        Func<TStaged, CancellationToken, Task<TPublished>> copyAsync,
-        CancellationToken cancellationToken)
-        where TStaged : IStagedArtifact
-        where TPublished : class
+    private async Task CopyArtifactAsync(IStagedArtifact stagedArtifact, CancellationToken cancellationToken)
     {
-        (List<(TStaged Item, TPublished Result)> succeeded, List<(TStaged Item, Exception Exception)> failures) =
-            await RunConcurrentlyAsync(stagedItems, copyAsync, cancellationToken);
+        RepositoryLocation destination = stagedArtifact.Destination;
+        string digest = stagedArtifact.Digest;
 
-        if (failures.Count > 0)
+        if (stagedArtifact.IsAlreadyAtDestination)
         {
-            throw CreateCopyFailureException(failures);
+            logger.LogInformation(
+                "Skipping copy for {ArtifactKey}: source and destination are identical ({Location}@{Digest})",
+                stagedArtifact.Key.ToString(),
+                destination,
+                digest);
+            return;
         }
 
-        return succeeded.ToDictionary(entry => entry.Item.Key.ToString(), entry => entry.Result);
+        string sourceDigestRef = $"{stagedArtifact.Source.Repository}@{digest}";
+        string[] destinationTagNames = stagedArtifact.Tags.Select(tag => $"{destination.Repository}:{tag}").ToArray();
+
+        logger.LogInformation(
+            "Copying {SourceReference} -> {DestinationRegistry} [{DestinationTags}]",
+            stagedArtifact.Source.WithDigest(digest),
+            destination.Registry,
+            string.Join(", ", destinationTagNames));
+
+        await copyImageService.ImportImageAsync(
+            destTagNames: destinationTagNames,
+            destAcrName: destination.Registry,
+            srcTagName: sourceDigestRef,
+            copyReferrers: true,
+            cancellationToken: cancellationToken,
+            srcRegistryName: stagedArtifact.Source.Registry);
     }
 
-    private InvalidOperationException CreateCopyFailureException<TStaged>(
-        List<(TStaged StagedArtifact, Exception Exception)> failures)
-        where TStaged : IStagedArtifact
+    private void ThrowIfFailed<TItem>(
+        string operationDescription,
+        List<(TItem Item, Exception Exception)> failures,
+        Func<TItem, string> describeItem)
     {
-        foreach ((TStaged stagedArtifact, Exception exception) in failures)
+        if (failures.Count == 0)
         {
-            logger.LogError(
-                exception,
-                "Failed to copy '{Source}' -> '{Destination}' [{Tags}]",
-                stagedArtifact.Source.WithDigest(stagedArtifact.Digest),
-                stagedArtifact.Destination,
-                string.Join(", ", stagedArtifact.Tags));
+            return;
         }
 
-        return new InvalidOperationException($"""
-            Failed to copy {failures.Count} image(s):
-            {string.Join(
-                Environment.NewLine,
-                failures.Select(failure =>
-                    $"- '{failure.StagedArtifact.Source.WithDigest(failure.StagedArtifact.Digest)}' -> '{failure.StagedArtifact.Destination}' [{string.Join(", ", failure.StagedArtifact.Tags)}]: {failure.Exception.Message}"))}
-            """);
-    }
-
-    private static async Task<(List<(TItem Item, TResult Result)> Succeeded, List<(TItem Item, Exception Exception)> Failures)>
-        RunConcurrentlyAsync<TItem, TResult>(
-            IEnumerable<TItem> items,
-            Func<TItem, CancellationToken, Task<TResult>> action,
-            CancellationToken cancellationToken)
-            where TResult : class
-    {
-        TItem[] itemArray = items.ToArray();
-        TResult?[] results = new TResult?[itemArray.Length];
-        Exception?[] exceptions = new Exception?[itemArray.Length];
-
-        ParallelOptions parallelOptions = new()
+        foreach ((TItem item, Exception exception) in failures)
         {
-            MaxDegreeOfParallelism = MaxConcurrency,
-            CancellationToken = cancellationToken,
-        };
-
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, itemArray.Length),
-            parallelOptions,
-            async (index, ct) =>
-            {
-                try
-                {
-                    results[index] = await action(itemArray[index], ct);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
-                {
-                    exceptions[index] = ex;
-                }
-            });
-
-        List<(TItem Item, TResult Result)> succeeded = [];
-        List<(TItem Item, Exception Exception)> failures = [];
-
-        for (int index = 0; index < itemArray.Length; index++)
-        {
-            if (exceptions[index] is { } exception)
-            {
-                failures.Add((itemArray[index], exception));
-            }
-            else if (results[index] is { } result)
-            {
-                succeeded.Add((itemArray[index], result));
-            }
+            logger.LogError(exception, "Failed to {Operation} {Item}", operationDescription, describeItem(item));
         }
 
-        return (succeeded, failures);
+        string failureLines = string.Join(
+            Environment.NewLine,
+            failures.Select(failure => $"- {describeItem(failure.Item)}: {failure.Exception.Message}"));
+
+        throw new InvalidOperationException(
+            $"Failed to {operationDescription} ({failures.Count} failure(s)):{Environment.NewLine}{failureLines}");
     }
 }

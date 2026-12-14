@@ -17,4 +17,9 @@ public static class OciArtifactType
     /// Microsoft artifact lifecycle metadata.
     /// </summary>
     public const string Lifecycle = "application/vnd.microsoft.artifact.lifecycle";
+
+    /// <summary>
+    /// ImageBuilder image-info metadata.
+    /// </summary>
+    public const string ImageInfo = "application/vnd.microsoft.imagebuilder.image-info.v1";
 }

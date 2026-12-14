@@ -20,9 +20,6 @@ internal sealed record ImageInfo(IReadOnlyList<BaseImage> BaseImages);
 
 internal sealed class ImageInfoMetadataService(IOrasService orasService)
 {
-    public const string ArtifactType = "application/vnd.microsoft.imagebuilder.image-info.v1";
-    public const string BaseImagesAnnotation = "vnd.microsoft.imagebuilder.base-images";
-
     public Task<string> AttachAsync(
         string digestReference,
         ImageInfo imageInfo,
@@ -33,12 +30,12 @@ internal sealed class ImageInfoMetadataService(IOrasService orasService)
 
         Dictionary<string, string> annotations = new()
         {
-            [BaseImagesAnnotation] = SerializeBaseImages(imageInfo.BaseImages)
+            [ImageBuilderAnnotations.BaseImages] = SerializeBaseImages(imageInfo.BaseImages)
         };
 
         return orasService.AttachArtifactAsync(
             reference: digestReference,
-            artifactType: ArtifactType,
+            artifactType: OciArtifactType.ImageInfo,
             annotations: annotations,
             cancellationToken: cancellationToken);
     }
@@ -53,7 +50,7 @@ internal sealed class ImageInfoMetadataService(IOrasService orasService)
             await orasService.GetReferrersAsync(reference, cancellationToken, isDryRun: false);
 
         ReferrerInfo? latestReferrer = referrers
-            .Where(referrer => referrer.ArtifactType == ArtifactType && !referrer.IsInternal)
+            .Where(referrer => referrer.ArtifactType == OciArtifactType.ImageInfo && !referrer.IsInternal)
             .OrderByDescending(referrer => referrer.Created)
             .FirstOrDefault();
 
@@ -62,11 +59,11 @@ internal sealed class ImageInfoMetadataService(IOrasService orasService)
             return null;
         }
 
-        if (latestReferrer.Annotations?.TryGetValue(BaseImagesAnnotation, out string? json) != true
+        if (latestReferrer.Annotations?.TryGetValue(ImageBuilderAnnotations.BaseImages, out string? json) != true
             || string.IsNullOrWhiteSpace(json))
         {
             throw new InvalidDataException(
-                $"Referrer '{latestReferrer.Digest}' on '{reference}' is missing annotation '{BaseImagesAnnotation}'.");
+                $"Referrer '{latestReferrer.Digest}' on '{reference}' is missing annotation '{ImageBuilderAnnotations.BaseImages}'.");
         }
 
         Dictionary<string, string?>? rawBaseImages;
@@ -77,14 +74,14 @@ internal sealed class ImageInfoMetadataService(IOrasService orasService)
         catch (JsonException ex)
         {
             throw new InvalidDataException(
-                $"Referrer '{latestReferrer.Digest}' on '{reference}' has invalid JSON in '{BaseImagesAnnotation}'.",
+                $"Referrer '{latestReferrer.Digest}' on '{reference}' has invalid JSON in '{ImageBuilderAnnotations.BaseImages}'.",
                 ex);
         }
 
         if (rawBaseImages is null)
         {
             throw new InvalidDataException(
-                $"Referrer '{latestReferrer.Digest}' on '{reference}' has null '{BaseImagesAnnotation}' metadata.");
+                $"Referrer '{latestReferrer.Digest}' on '{reference}' has null '{ImageBuilderAnnotations.BaseImages}' metadata.");
         }
 
         List<BaseImage> baseImages = [];
@@ -93,7 +90,7 @@ internal sealed class ImageInfoMetadataService(IOrasService orasService)
             if (string.IsNullOrWhiteSpace(baseReference) || string.IsNullOrWhiteSpace(digest))
             {
                 throw new InvalidDataException(
-                    $"Referrer '{latestReferrer.Digest}' on '{reference}' has an empty base image reference or digest in '{BaseImagesAnnotation}'.");
+                    $"Referrer '{latestReferrer.Digest}' on '{reference}' has an empty base image reference or digest in '{ImageBuilderAnnotations.BaseImages}'.");
             }
 
             baseImages.Add(new BaseImage(Reference: baseReference, Digest: digest));

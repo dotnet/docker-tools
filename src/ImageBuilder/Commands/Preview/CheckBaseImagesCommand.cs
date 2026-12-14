@@ -10,6 +10,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
+using Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
@@ -17,7 +18,7 @@ using Microsoft.DotNet.ImageBuilder.Oras;
 using OrasProject.Oras.Exceptions;
 using OrasProject.Oras.Oci;
 
-namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.CheckBaseImages;
+namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
 internal sealed class CheckBaseImagesCommand(
     IOrasService orasService,
@@ -25,6 +26,25 @@ internal sealed class CheckBaseImagesCommand(
     TextWriter output) : ICommand
 {
     private const int MaxConcurrency = 8;
+
+    private static readonly Argument<string> ManifestArgument = new("Manifest")
+    {
+        Description = "Path to the manifest file"
+    };
+
+    private static readonly Option<PlatformKey[]> KeyOption = PreviewCliOptions.CreatePlatformKeyOption(
+        $"(Repeatable) Platform key(s) to check ({PlatformKey.Format}). Run `list` to see available keys."
+        + " If omitted, all platforms in the manifest will be checked.");
+
+    private static readonly Option<string?> RegistryOverrideOption = new("--registry-override")
+    {
+        Description = "Registry to check images in instead of the manifest registry"
+    };
+
+    private static readonly Option<string?> RepoPrefixOption = new("--repo-prefix")
+    {
+        Description = "Prefix to add to repository names when checking"
+    };
 
     private enum BaseImageStatus
     {
@@ -43,25 +63,42 @@ internal sealed class CheckBaseImagesCommand(
     {
         Command command = new(
             name: "checkBaseImages",
-            description: "Checks whether published images have up-to-date base images (preview)");
-        command.AddOptions(CheckBaseImagesOptions.GetCliArguments(), CheckBaseImagesOptions.GetCliOptions());
-        command.SetAction((parseResult, ct) => ExecuteAsync(CheckBaseImagesOptions.Parse(parseResult), ct));
+            description: "Checks whether published images have up-to-date base images (preview)")
+        {
+            ManifestArgument,
+            KeyOption,
+            RegistryOverrideOption,
+            RepoPrefixOption
+        };
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(
+            manifestFilePath: parseResult.GetRequiredValue(ManifestArgument),
+            selectedPlatformKeys: parseResult.GetValue(KeyOption) ?? [],
+            registryOverride: parseResult.GetValue(RegistryOverrideOption),
+            repoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
+            cancellationToken: cancellationToken));
+
         return command;
     }
 
-    private async Task ExecuteAsync(CheckBaseImagesOptions options, CancellationToken cancellationToken)
+    private async Task ExecuteAsync(
+        string manifestFilePath,
+        PlatformKey[] selectedPlatformKeys,
+        string? registryOverride,
+        string repoPrefix,
+        CancellationToken cancellationToken)
     {
-        ManifestFile manifestFile = ManifestSerializer.Load(options.ManifestFilePath);
+        ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
         DependencyGraph dependencyGraph = manifestFile.Manifest.CreateDependencyGraph();
 
-        string registry = manifestFile.Manifest.GetRegistry(options.RegistryOverride)
+        string registry = RegistryTarget.GetRegistry(manifestFile.Manifest, registryOverride)
             ?? throw new ImageBuilderConfigurationException("No target registry is set."
-                + $" Specify {CheckBaseImagesOptions.RegistryOverrideOption.Name} or set 'registry' in the manifest.");
+                + $" Specify {RegistryOverrideOption.Name} or set 'registry' in the manifest.");
 
-        RegistryTarget registryTarget = new(registry: registry, repoPrefix: options.RepoPrefix);
+        RegistryTarget registryTarget = new(registry: registry, repoPrefix: repoPrefix);
 
-        PlatformKey[] targetKeys = options.SelectedPlatformKeys.Length > 0
-            ? options.SelectedPlatformKeys
+        PlatformKey[] targetKeys = selectedPlatformKeys.Length > 0
+            ? selectedPlatformKeys
             : dependencyGraph.Platforms.Keys.ToArray();
 
         List<PlatformKey> orderedKeys = dependencyGraph.GetBuildOrder(targetKeys, includeDependencies: true);
@@ -196,7 +233,7 @@ internal sealed class CheckBaseImagesCommand(
 
             if (imageInfo is null)
             {
-                string reason = platformEntry.ImagePlatform.SupportsBuildKit
+                string reason = DockerImageBuilder.SupportsBuildKit(platformEntry.ImagePlatform)
                     ? "missing metadata"
                     : "no metadata (classic builder)";
                 return new BaseImageCheckResult(BaseImageStatus.Unknown, reason);

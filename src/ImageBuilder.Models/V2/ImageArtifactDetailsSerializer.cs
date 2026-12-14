@@ -27,6 +27,34 @@ public static class ImageArtifactDetailsSerializer
 
     public static string Serialize(ImageArtifactDetails details) => JsonSerializer.Serialize(details, JsonOptions);
 
+    public static string[] FindJsonFiles(string directoryPath)
+    {
+        string fullDirectoryPath = Path.GetFullPath(directoryPath);
+        string[] jsonFilePaths = Directory
+            .EnumerateFiles(fullDirectoryPath, "*.json", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        if (jsonFilePaths.Length == 0)
+        {
+            throw new ImageBuilderConfigurationException(
+                $"No JSON image artifact details files were found in '{fullDirectoryPath}'.");
+        }
+
+        return jsonFilePaths;
+    }
+
+    public static FileInfo Save(ImageArtifactDetails details, string filePath)
+    {
+        FileInfo outputFile = new(filePath);
+        outputFile.Directory?.Create();
+
+        string json = Serialize(details);
+        File.WriteAllText(path: outputFile.FullName, contents: json);
+        outputFile.Refresh();
+        return outputFile;
+    }
+
     private static List<string> Validate(ImageArtifactDetails details)
     {
         List<string> errors = [];

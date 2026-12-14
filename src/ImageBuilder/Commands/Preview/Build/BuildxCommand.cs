@@ -50,27 +50,22 @@ internal sealed class BuildxCommand(
             pushTarget = new RegistryTarget(registry: pushRegistry, repoPrefix: options.RepoPrefix);
         }
 
-        Dictionary<PlatformKey, BuildImageResult> buildResults =
-            await BuildImagesAsync(registry, dependencyGraph, buildSteps, pushTarget, options, cancellationToken);
-
-        Dictionary<string, ImageManifest> imageManifests = buildResults.ToDictionary(
-            pair => pair.Key.ToString(),
-            pair => pair.Value.ImageManifest);
+        Dictionary<PlatformKey, ImageManifest> builtManifests;
+        await using (await registryAuthenticator.LoginAsync(registry, cancellationToken))
+        {
+            builtManifests = pushTarget is not null
+                ? await BuildAndPushImagesAsync(dependencyGraph, buildSteps, pushTarget, options, cancellationToken)
+                : await BuildLocalImagesAsync(buildSteps, options, cancellationToken);
+        }
 
         if (!string.IsNullOrWhiteSpace(options.OutputFilePath))
         {
+            Dictionary<string, ImageManifest> imageManifests = builtManifests.ToDictionary(
+                pair => pair.Key.ToString(),
+                pair => pair.Value);
+
             ImageArtifactDetails imageArtifactDetails = new() { Manifests = imageManifests };
             ImageArtifactDetailsIO.WriteFile(imageArtifactDetails, options.OutputFilePath);
-        }
-
-        if (pushTarget is not null)
-        {
-            await AttachImageInfoReferrersAsync(
-                buildSteps,
-                buildResults,
-                dependencyGraph,
-                pushTarget,
-                cancellationToken);
         }
     }
 
@@ -91,140 +86,61 @@ internal sealed class BuildxCommand(
             .ToList();
     }
 
-    private async Task<Dictionary<PlatformKey, BuildImageResult>> BuildImagesAsync(
-        string? registry,
-        DependencyGraph dependencyGraph,
+    private async Task<Dictionary<PlatformKey, ImageManifest>> BuildLocalImagesAsync(
         IReadOnlyList<BuildStep> buildSteps,
-        RegistryTarget? pushTarget,
         BuildxOptions options,
         CancellationToken cancellationToken)
     {
-        await using IAsyncDisposable _ = await registryAuthenticator.LoginAsync(registry, cancellationToken);
-
-        Dictionary<PlatformKey, BuildImageResult> results = [];
+        Dictionary<PlatformKey, ImageManifest> builtManifests = [];
         foreach (BuildStep buildStep in buildSteps)
         {
-            results[buildStep.Key] = pushTarget is not null
-                ? await dockerImageBuilder.BuildAndPushAsync(
-                    buildStep,
-                    pushTarget,
-                    stagedParentImages: GetStagedParentImages(buildStep.Key, results, dependencyGraph, pushTarget),
-                    noCache: options.NoCache,
-                    options.DockerBuildOptions,
-                    cancellationToken)
-                : new BuildImageResult(
-                    await dockerImageBuilder.BuildAsync(
-                        buildStep,
-                        noCache: options.NoCache,
-                        options.DockerBuildOptions,
-                        cancellationToken),
-                    BaseImages: null);
+            builtManifests[buildStep.Key] = await dockerImageBuilder.BuildAsync(
+                buildStep,
+                noCache: options.NoCache,
+                options.DockerBuildOptions,
+                cancellationToken);
         }
 
-        return results;
+        return builtManifests;
     }
 
-    private static Dictionary<string, string> GetStagedParentImages(
-        PlatformKey platformKey,
-        Dictionary<PlatformKey, BuildImageResult> pushedResults,
+    private async Task<Dictionary<PlatformKey, ImageManifest>> BuildAndPushImagesAsync(
         DependencyGraph dependencyGraph,
-        RegistryTarget pushTarget)
-    {
-        // Map each DependsOn parent's canonical FROM reference to the staging tag@digest it was
-        // just pushed to. Linux BuildKit uses this via --build-context so downstream Dockerfiles
-        // can keep canonical FROM lines while pulling the freshly pushed parent from staging.
-        Dictionary<string, string> stagedParentImages = [];
-        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
-        {
-            // Dependencies not built in this run are assumed to already exist at their canonical reference.
-            if (!pushedResults.TryGetValue(dependencyKey, out BuildImageResult? parentResult))
-            {
-                continue;
-            }
-
-            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
-            RepositoryLocation stagedLocation = pushTarget.GetRepositoryLocation(parentEntry.Repo);
-            string? pushedDigest = parentResult.ImageManifest.Digest;
-
-            foreach (ImageReference canonicalReference in parentEntry.GetPlatformReferences())
-            {
-                string canonicalText = canonicalReference.ToString();
-                string stagedTag = stagedLocation.WithTag(canonicalReference.Tag);
-                if (string.Equals(canonicalText, stagedTag, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                // Pin by digest so BuildKit resolves the exact manifest we just pushed rather than
-                // hitting a stale local cache or tag race.
-                stagedParentImages[canonicalText] = !string.IsNullOrWhiteSpace(pushedDigest)
-                    ? $"{stagedTag}@{pushedDigest}"
-                    : stagedTag;
-            }
-        }
-
-        return stagedParentImages;
-    }
-
-    private async Task AttachImageInfoReferrersAsync(
         IReadOnlyList<BuildStep> buildSteps,
-        Dictionary<PlatformKey, BuildImageResult> buildResults,
-        DependencyGraph dependencyGraph,
         RegistryTarget pushTarget,
+        BuildxOptions options,
         CancellationToken cancellationToken)
     {
-        foreach (BuildStep step in buildSteps)
+        ParentImageReferenceMap parentReferenceMap = new(dependencyGraph, pushTarget);
+        Dictionary<PlatformKey, ImageManifest> builtManifests = [];
+        Dictionary<PlatformKey, string> pushedDigests = [];
+
+        foreach (BuildStep buildStep in buildSteps)
         {
-            BuildImageResult buildResult = buildResults[step.Key];
-            if (buildResult.BaseImages is null)
+            IReadOnlyList<ParentImageRedirect> parentRedirects =
+                parentReferenceMap.GetBuiltParentRedirects(buildStep.Key, pushedDigests);
+
+            PushedImage pushedImage = await dockerImageBuilder.BuildAndPushAsync(
+                buildStep,
+                pushTarget,
+                parentRedirects,
+                noCache: options.NoCache,
+                options.DockerBuildOptions,
+                cancellationToken);
+
+            builtManifests[buildStep.Key] = pushedImage.Manifest;
+            pushedDigests[buildStep.Key] = pushedImage.Digest;
+
+            if (pushedImage.BaseImages is not null)
             {
-                continue;
-            }
-
-            Dictionary<string, string> normalizedBaseImages = RewriteStagingParentReferences(
-                step.Key,
-                buildResult.BaseImages,
-                dependencyGraph,
-                pushTarget);
-
-            ImageManifest pushedManifest = buildResult.ImageManifest;
-            string digestReference = $"{pushedManifest.Registry}/{pushedManifest.Repository}@{pushedManifest.Digest}";
-            await imageInfoMetadataService.AttachBaseImagesAsync(digestReference, normalizedBaseImages, cancellationToken);
-        }
-    }
-
-    private static Dictionary<string, string> RewriteStagingParentReferences(
-        PlatformKey platformKey,
-        IReadOnlyDictionary<string, string> capturedBaseImages,
-        DependencyGraph dependencyGraph,
-        RegistryTarget pushTarget)
-    {
-        Dictionary<string, string> stagingToCanonical = [];
-        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
-        {
-            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
-            RepositoryLocation stagingLocation = pushTarget.GetRepositoryLocation(parentEntry.Repo);
-
-            foreach (ImageReference canonicalReference in parentEntry.GetPlatformReferences())
-            {
-                string stagingReference = BuildMetadataParser.NormalizeImageReference(
-                    stagingLocation.WithTag(canonicalReference.Tag));
-                string canonical = BuildMetadataParser.NormalizeImageReference(
-                    (canonicalReference with { Registry = canonicalReference.Registry ?? pushTarget.Registry }).ToString());
-                stagingToCanonical[stagingReference] = canonical;
+                await imageInfoMetadataService.AttachAsync(
+                    pushedImage.DigestReference,
+                    new ImageInfo(pushedImage.BaseImages),
+                    cancellationToken);
             }
         }
 
-        Dictionary<string, string> normalized = [];
-        foreach ((string imageReference, string digest) in capturedBaseImages)
-        {
-            string key = stagingToCanonical.TryGetValue(imageReference, out string? canonical)
-                ? canonical
-                : imageReference;
-            normalized[key] = digest;
-        }
-
-        return normalized;
+        return builtManifests;
     }
 
     private static void EnsureAllPlatformsHaveTags(IReadOnlyList<BuildStep> buildSteps)
@@ -295,10 +211,11 @@ internal sealed class BuildxCommand(
 
             buildSteps.Add(new BuildStep(
                 Key: platformEntry.Key,
-                Repository: platformEntry.Repo.Name,
+                Repo: platformEntry.Repo,
                 Platform: platformEntry.ImagePlatform.Platform,
-                DockerfilePath: dockerfileFilePath,
-                BuildContextPath: buildContextDirectoryPath,
+                SupportsBuildKit: platformEntry.ImagePlatform.SupportsBuildKit,
+                DockerfileFilePath: dockerfileFilePath,
+                BuildContextDirectoryPath: buildContextDirectoryPath,
                 ImageReferences: [.. platformEntry.GetPlatformReferences()],
                 BuildArgs: platformEntry.ImagePlatform.BuildArgs.WithOverrides(dockerBuildArgs)));
         }

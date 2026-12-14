@@ -10,7 +10,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
-using Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
@@ -27,11 +26,17 @@ internal sealed class CheckBaseImagesCommand(
 {
     private const int MaxConcurrency = 8;
 
-    private sealed record BaseImageCheckResult(bool IsStale, string? Reason)
+    private enum BaseImageStatus
     {
-        public static BaseImageCheckResult UpToDate { get; } = new(IsStale: false, Reason: null);
+        UpToDate,
+        Stale,
+        Unknown,
+        InvalidMetadata
+    }
 
-        public static BaseImageCheckResult CreateStale(string reason) => new(IsStale: true, Reason: reason);
+    private sealed record BaseImageCheckResult(BaseImageStatus Status, string? Reason)
+    {
+        public static BaseImageCheckResult UpToDate { get; } = new(BaseImageStatus.UpToDate, Reason: null);
     }
 
     public Command GetCliCommand()
@@ -60,201 +65,193 @@ internal sealed class CheckBaseImagesCommand(
             : dependencyGraph.Platforms.Keys.ToArray();
 
         List<PlatformKey> orderedKeys = dependencyGraph.GetBuildOrder(targetKeys, includeDependencies: true);
-        Dictionary<PlatformKey, BaseImageCheckResult> checkResults = await CheckPlatformsAsync(
+
+        using SemaphoreSlim concurrencyGate = new(initialCount: MaxConcurrency, maxCount: MaxConcurrency);
+        BaseImageChecker checker = new(
+            orasService,
+            imageInfoMetadataService,
             dependencyGraph,
-            orderedKeys,
             registryTarget,
-            cancellationToken);
+            concurrencyGate);
+
+        Dictionary<PlatformKey, BaseImageCheckResult> checkResults =
+            await checker.CheckAllAsync(orderedKeys, cancellationToken);
 
         HashSet<PlatformKey> checkedKeys = orderedKeys.ToHashSet();
         DependencyTreeWriter.Write(
             output,
             dependencyGraph,
             shouldInclude: checkedKeys.Contains,
-            formatNode: platformKey =>
-                checkResults[platformKey] is { IsStale: true, Reason: string reason }
-                    ? $"{platformKey} [stale: {reason}]"
-                    : platformKey.ToString());
-    }
+            formatNode: platformKey => FormatNode(platformKey, checkResults[platformKey]));
 
-    private async Task<Dictionary<PlatformKey, BaseImageCheckResult>> CheckPlatformsAsync(
-        DependencyGraph dependencyGraph,
-        IReadOnlyList<PlatformKey> orderedKeys,
-        RegistryTarget registryTarget,
-        CancellationToken cancellationToken)
-    {
-        using SemaphoreSlim concurrencyGate = new(initialCount: MaxConcurrency, maxCount: MaxConcurrency);
-        ConcurrentDictionary<string, Lazy<Task<string?>>> liveDigestCache = new(StringComparer.OrdinalIgnoreCase);
-        Dictionary<PlatformKey, Task<BaseImageCheckResult>> platformTasks = [];
+        PlatformKey[] invalidMetadataKeys = orderedKeys
+            .Where(key => checkResults[key].Status == BaseImageStatus.InvalidMetadata)
+            .ToArray();
 
-        // orderedKeys is in topological order, so every dependency task already exists before its dependents.
-        foreach (PlatformKey platformKey in orderedKeys)
+        if (invalidMetadataKeys.Length > 0)
         {
-            Task<BaseImageCheckResult>[] dependencyTasks = dependencyGraph.Dependencies[platformKey]
-                .Select(dependencyKey => platformTasks[dependencyKey])
-                .ToArray();
-
-            platformTasks[platformKey] = CheckPlatformAfterDependenciesAsync(
-                dependencyGraph,
-                platformKey,
-                dependencyTasks,
-                registryTarget,
-                concurrencyGate,
-                liveDigestCache,
-                cancellationToken);
-        }
-
-        await Task.WhenAll(platformTasks.Values);
-
-        return platformTasks.ToDictionary(pair => pair.Key, pair => pair.Value.Result);
-    }
-
-    private async Task<BaseImageCheckResult> CheckPlatformAfterDependenciesAsync(
-        DependencyGraph dependencyGraph,
-        PlatformKey platformKey,
-        IReadOnlyList<Task<BaseImageCheckResult>> dependencyTasks,
-        RegistryTarget registryTarget,
-        SemaphoreSlim concurrencyGate,
-        ConcurrentDictionary<string, Lazy<Task<string?>>> liveDigestCache,
-        CancellationToken cancellationToken)
-    {
-        BaseImageCheckResult[] dependencyResults = await Task.WhenAll(dependencyTasks);
-        if (dependencyResults.Any(result => result.IsStale))
-        {
-            return BaseImageCheckResult.CreateStale("upstream");
-        }
-
-        await concurrencyGate.WaitAsync(cancellationToken);
-        try
-        {
-            return await CheckPlatformRegistryStateAsync(
-                dependencyGraph,
-                platformKey,
-                registryTarget,
-                liveDigestCache,
-                cancellationToken);
-        }
-        finally
-        {
-            concurrencyGate.Release();
+            string details = string.Join(
+                Environment.NewLine,
+                invalidMetadataKeys.Select(key => $"{key}: {checkResults[key].Reason}"));
+            throw new InvalidDataException($"Invalid image-info metadata found:{Environment.NewLine}{details}");
         }
     }
 
-    private async Task<BaseImageCheckResult> CheckPlatformRegistryStateAsync(
+    private static string FormatNode(PlatformKey platformKey, BaseImageCheckResult result) =>
+        result.Status switch
+        {
+            BaseImageStatus.UpToDate => platformKey.ToString(),
+            BaseImageStatus.Stale => $"{platformKey} [stale: {result.Reason}]",
+            BaseImageStatus.Unknown => $"{platformKey} [unknown: {result.Reason}]",
+            BaseImageStatus.InvalidMetadata => $"{platformKey} [invalid metadata]",
+            _ => throw new InvalidOperationException($"Unexpected base image check status '{result.Status}'.")
+        };
+
+    private sealed class BaseImageChecker(
+        IOrasService orasService,
+        ImageInfoMetadataService imageInfoMetadataService,
         DependencyGraph dependencyGraph,
-        PlatformKey platformKey,
         RegistryTarget registryTarget,
-        ConcurrentDictionary<string, Lazy<Task<string?>>> liveDigestCache,
-        CancellationToken cancellationToken)
+        SemaphoreSlim concurrencyGate)
     {
-        PlatformEntry platformEntry = dependencyGraph.Platforms[platformKey];
-        if (platformEntry.ImagePlatform.Tags.Length == 0)
+        private readonly ParentImageReferenceMap _parentReferenceMap = new(dependencyGraph, registryTarget);
+        private readonly ConcurrentDictionary<string, Lazy<Task<string?>>> _liveDigestCache =
+            new(StringComparer.Ordinal);
+
+        public async Task<Dictionary<PlatformKey, BaseImageCheckResult>> CheckAllAsync(
+            IReadOnlyList<PlatformKey> orderedKeys,
+            CancellationToken cancellationToken)
         {
-            return BaseImageCheckResult.CreateStale("no tags");
-        }
+            Dictionary<PlatformKey, Task<BaseImageCheckResult>> platformTasks = [];
 
-        string publishedReference = registryTarget
-            .GetRepositoryLocation(platformEntry.Repo)
-            .WithTag(platformEntry.ImagePlatform.Tags[0]);
-
-        IReadOnlyDictionary<string, string>? recordedBaseImages;
-        try
-        {
-            recordedBaseImages = await imageInfoMetadataService.GetLatestBaseImagesAsync(
-                publishedReference,
-                cancellationToken);
-        }
-        catch (Exception ex) when (IsNotFoundException(ex))
-        {
-            return BaseImageCheckResult.CreateStale("missing image");
-        }
-
-        if (recordedBaseImages is null)
-        {
-            return BaseImageCheckResult.CreateStale("missing metadata");
-        }
-
-        Dictionary<string, string> parentReferenceOverrides = CreateDependencyLookupOverrides(
-            dependencyGraph,
-            platformKey,
-            registryTarget);
-
-        foreach ((string baseImageReference, string recordedDigest) in recordedBaseImages)
-        {
-            string lookupReference = parentReferenceOverrides.TryGetValue(baseImageReference, out string? targetReference)
-                ? targetReference
-                : baseImageReference;
-
-            string? liveDigest = await GetCachedLiveDigestAsync(
-                lookupReference,
-                liveDigestCache,
-                cancellationToken);
-
-            if (liveDigest is null || !string.Equals(liveDigest, recordedDigest, StringComparison.OrdinalIgnoreCase))
+            // orderedKeys is in topological order, so every dependency task already exists before its dependents.
+            foreach (PlatformKey platformKey in orderedKeys)
             {
-                return BaseImageCheckResult.CreateStale("base updated");
+                Task<BaseImageCheckResult>[] dependencyTasks = dependencyGraph.Dependencies[platformKey]
+                    .Select(dependencyKey => platformTasks[dependencyKey])
+                    .ToArray();
+
+                platformTasks[platformKey] = CheckPlatformAfterDependenciesAsync(
+                    platformKey,
+                    dependencyTasks,
+                    cancellationToken);
+            }
+
+            await Task.WhenAll(platformTasks.Values);
+
+            return platformTasks.ToDictionary(pair => pair.Key, pair => pair.Value.Result);
+        }
+
+        private async Task<BaseImageCheckResult> CheckPlatformAfterDependenciesAsync(
+            PlatformKey platformKey,
+            IReadOnlyList<Task<BaseImageCheckResult>> dependencyTasks,
+            CancellationToken cancellationToken)
+        {
+            BaseImageCheckResult[] dependencyResults = await Task.WhenAll(dependencyTasks);
+            if (dependencyResults.Any(result => result.Status == BaseImageStatus.Stale))
+            {
+                return new BaseImageCheckResult(BaseImageStatus.Stale, "upstream");
+            }
+
+            // Do not short-circuit when an upstream dependency is Unknown: checking this platform's
+            // own recorded base digests still verifies it against the current published parent digest.
+            await concurrencyGate.WaitAsync(cancellationToken);
+            try
+            {
+                return await CheckPlatformRegistryStateAsync(platformKey, cancellationToken);
+            }
+            finally
+            {
+                concurrencyGate.Release();
             }
         }
 
-        return BaseImageCheckResult.UpToDate;
-    }
-
-    private static Dictionary<string, string> CreateDependencyLookupOverrides(
-        DependencyGraph dependencyGraph,
-        PlatformKey platformKey,
-        RegistryTarget registryTarget)
-    {
-        Dictionary<string, string> overrides = [];
-
-        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
+        private async Task<BaseImageCheckResult> CheckPlatformRegistryStateAsync(
+            PlatformKey platformKey,
+            CancellationToken cancellationToken)
         {
-            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
-            RepositoryLocation targetLocation = registryTarget.GetRepositoryLocation(parentEntry.Repo);
-
-            foreach (ImageReference canonicalReference in parentEntry.GetPlatformReferences())
+            PlatformEntry platformEntry = dependencyGraph.Platforms[platformKey];
+            if (platformEntry.ImagePlatform.Tags.Length == 0)
             {
-                string targetReference = BuildMetadataParser.NormalizeImageReference(
-                    targetLocation.WithTag(canonicalReference.Tag));
+                return new BaseImageCheckResult(BaseImageStatus.Unknown, "no tags");
+            }
 
-                string normalizedCanonical = BuildMetadataParser.NormalizeImageReference(
-                    (canonicalReference with { Registry = canonicalReference.Registry ?? registryTarget.Registry }).ToString());
-                overrides[normalizedCanonical] = targetReference;
+            string publishedReference = registryTarget
+                .GetRepositoryLocation(platformEntry.Repo)
+                .WithTag(platformEntry.ImagePlatform.Tags[0]);
 
-                string normalizedRaw = BuildMetadataParser.NormalizeImageReference(canonicalReference.ToString());
-                overrides[normalizedRaw] = targetReference;
+            ImageInfo? imageInfo;
+            try
+            {
+                imageInfo = await imageInfoMetadataService.GetLatestAsync(publishedReference, cancellationToken);
+            }
+            catch (Exception ex) when (IsNotFoundException(ex))
+            {
+                return new BaseImageCheckResult(BaseImageStatus.Stale, "not published");
+            }
+            catch (InvalidDataException ex)
+            {
+                return new BaseImageCheckResult(BaseImageStatus.InvalidMetadata, ex.Message);
+            }
+
+            if (imageInfo is null)
+            {
+                string reason = platformEntry.ImagePlatform.SupportsBuildKit
+                    ? "missing metadata"
+                    : "no metadata (classic builder)";
+                return new BaseImageCheckResult(BaseImageStatus.Unknown, reason);
+            }
+
+            foreach (BaseImage baseImage in imageInfo.BaseImages)
+            {
+                string lookupReference =
+                    _parentReferenceMap.MapCanonicalToTarget(platformKey, baseImage.Reference);
+
+                // BuildKit provenance materials record the top-level manifest/index digest for a base
+                // image tag, which matches the descriptor digest returned by ORAS.
+                string? liveDigest = await GetCachedLiveDigestAsync(lookupReference, cancellationToken);
+
+                if (liveDigest is null)
+                {
+                    return new BaseImageCheckResult(BaseImageStatus.Stale, $"base missing: {baseImage.Reference}");
+                }
+
+                if (!string.Equals(liveDigest, baseImage.Digest, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new BaseImageCheckResult(BaseImageStatus.Stale, $"base updated: {baseImage.Reference}");
+                }
+            }
+
+            return BaseImageCheckResult.UpToDate;
+        }
+
+        private Task<string?> GetCachedLiveDigestAsync(
+            string imageReference,
+            CancellationToken cancellationToken)
+        {
+            Lazy<Task<string?>> lazyTask = _liveDigestCache.GetOrAdd(
+                imageReference,
+                reference => new Lazy<Task<string?>>(
+                    () => GetLiveDigestAsync(reference, cancellationToken),
+                    LazyThreadSafetyMode.ExecutionAndPublication));
+
+            return lazyTask.Value;
+        }
+
+        private async Task<string?> GetLiveDigestAsync(string imageReference, CancellationToken cancellationToken)
+        {
+            try
+            {
+                Descriptor descriptor = await orasService.GetDescriptorAsync(imageReference, cancellationToken);
+                return descriptor.Digest;
+            }
+            catch (Exception ex) when (IsNotFoundException(ex))
+            {
+                return null;
             }
         }
 
-        return overrides;
+        private static bool IsNotFoundException(Exception ex) =>
+            ex is NotFoundException or HttpRequestException { StatusCode: HttpStatusCode.NotFound };
     }
-
-    private Task<string?> GetCachedLiveDigestAsync(
-        string imageReference,
-        ConcurrentDictionary<string, Lazy<Task<string?>>> liveDigestCache,
-        CancellationToken cancellationToken)
-    {
-        Lazy<Task<string?>> lazyTask = liveDigestCache.GetOrAdd(
-            imageReference,
-            reference => new Lazy<Task<string?>>(
-                () => GetLiveDigestAsync(reference, cancellationToken),
-                LazyThreadSafetyMode.ExecutionAndPublication));
-
-        return lazyTask.Value;
-    }
-
-    private async Task<string?> GetLiveDigestAsync(string imageReference, CancellationToken cancellationToken)
-    {
-        try
-        {
-            Descriptor descriptor = await orasService.GetDescriptorAsync(imageReference, cancellationToken);
-            return descriptor.Digest;
-        }
-        catch (Exception ex) when (IsNotFoundException(ex))
-        {
-            return null;
-        }
-    }
-
-    private static bool IsNotFoundException(Exception ex) =>
-        ex is NotFoundException or HttpRequestException { StatusCode: HttpStatusCode.NotFound };
 }

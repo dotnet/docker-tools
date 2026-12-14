@@ -8,9 +8,10 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
 internal sealed record BuildStep(
     PlatformKey Key,
-    string Repository,
+    Repo Repo,
     string Platform,
-    string DockerfilePath,
-    string BuildContextPath,
+    bool SupportsBuildKit,
+    string DockerfileFilePath,
+    string BuildContextDirectoryPath,
     IReadOnlyList<ImageReference> ImageReferences,
     IReadOnlyDictionary<string, string> BuildArgs);

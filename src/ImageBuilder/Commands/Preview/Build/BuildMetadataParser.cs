@@ -3,23 +3,23 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
-internal sealed record BuildMetadataParseResult(
-    bool HasValidProvenance,
-    string? ContainerImageDigest,
-    IReadOnlyDictionary<string, string> BaseImages);
+internal sealed record ParsedBuildMetadata(
+    string ContainerImageDigest,
+    IReadOnlyList<BaseImage> BaseImages);
 
 internal static class BuildMetadataParser
 {
     private const string DockerPurlPrefix = "pkg:docker/";
     private const string OciPurlPrefix = "pkg:oci/";
 
-    private sealed record BuildMetadata(
+    private sealed record BuildMetadataDocument(
         [property: JsonPropertyName("buildx.build.provenance")] BuildProvenance? Provenance,
         [property: JsonPropertyName("containerimage.digest")] string? ContainerImageDigest);
 
@@ -39,35 +39,37 @@ internal static class BuildMetadataParser
         [property: JsonPropertyName("uri")] string? Uri,
         [property: JsonPropertyName("digest")] Dictionary<string, string>? Digest);
 
-    public static BuildMetadataParseResult ParseBaseImages(string metadataJson)
+    public static ParsedBuildMetadata Parse(string metadataJson)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(metadataJson);
 
-        BuildMetadata? metadata;
+        BuildMetadataDocument? metadata;
         try
         {
-            metadata = JsonSerializer.Deserialize<BuildMetadata>(metadataJson);
+            metadata = JsonSerializer.Deserialize<BuildMetadataDocument>(metadataJson);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return new BuildMetadataParseResult(
-                HasValidProvenance: false,
-                ContainerImageDigest: null,
-                BaseImages: new Dictionary<string, string>());
+            throw new InvalidDataException("Failed to parse BuildKit metadata JSON.", ex);
         }
 
         BuildProvenance? provenance = metadata?.Provenance;
         if (provenance is null || string.IsNullOrWhiteSpace(provenance.BuildType))
         {
-            return new BuildMetadataParseResult(
-                HasValidProvenance: false,
-                ContainerImageDigest: metadata?.ContainerImageDigest,
-                BaseImages: new Dictionary<string, string>());
+            throw new InvalidDataException(
+                "BuildKit metadata is missing valid provenance data."
+                + " This typically indicates a version mismatch between docker-buildx and the Docker daemon"
+                + " (for example, buildx < 0.26 talking to Docker Engine >= 29.3).");
+        }
+
+        if (string.IsNullOrWhiteSpace(metadata?.ContainerImageDigest))
+        {
+            throw new InvalidDataException("BuildKit metadata is missing 'containerimage.digest'.");
         }
 
         string? frontendReference = GetSyntaxFrontendReference(provenance.Invocation?.Parameters);
 
-        Dictionary<string, string> baseImages = [];
+        Dictionary<string, string> baseImagesByReference = [with(StringComparer.Ordinal)];
         foreach (BuildMaterial material in provenance.Materials ?? [])
         {
             if (string.IsNullOrWhiteSpace(material.Uri)
@@ -84,7 +86,7 @@ internal static class BuildMetadataParser
             }
 
             if (frontendReference is not null
-                && imageReference.Equals(frontendReference, StringComparison.OrdinalIgnoreCase))
+                && imageReference.Equals(frontendReference, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -93,12 +95,15 @@ internal static class BuildMetadataParser
                 ? sha256.ToLowerInvariant()
                 : $"sha256:{sha256.ToLowerInvariant()}";
 
-            baseImages[imageReference] = digest;
+            baseImagesByReference[imageReference] = digest;
         }
 
-        return new BuildMetadataParseResult(
-            HasValidProvenance: true,
-            ContainerImageDigest: metadata?.ContainerImageDigest,
+        BaseImage[] baseImages = baseImagesByReference
+            .Select(pair => new BaseImage(Reference: pair.Key, Digest: pair.Value))
+            .ToArray();
+
+        return new ParsedBuildMetadata(
+            ContainerImageDigest: metadata.ContainerImageDigest,
             BaseImages: baseImages);
     }
 
@@ -112,10 +117,10 @@ internal static class BuildMetadataParser
             return null;
         }
 
-        return NormalizeImageReference(source);
+        return DockerImageReference.Normalize(source);
     }
 
-    public static string? ConvertDockerPurlToReference(string purl)
+    private static string? ConvertDockerPurlToReference(string purl)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(purl);
 
@@ -189,22 +194,6 @@ internal static class BuildMetadataParser
                 ? $"{decodedPath}@{digestQualifier.ToLowerInvariant()}"
                 : $"{decodedPath}:latest";
 
-        return NormalizeImageReference(rawReference);
-    }
-
-    public static string NormalizeImageReference(string imageReference)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(imageReference);
-
-        ImageName parsed = ImageName.Parse(imageReference, autoResolveImpliedNames: true);
-        string tag = string.IsNullOrEmpty(parsed.Tag) && string.IsNullOrEmpty(parsed.Digest)
-            ? "latest"
-            : parsed.Tag;
-
-        return new ImageName(
-            registry: parsed.Registry.ToLowerInvariant(),
-            repo: parsed.Repo,
-            tag: tag,
-            digest: parsed.Digest.ToLowerInvariant()).ToString();
+        return DockerImageReference.Normalize(rawReference);
     }
 }

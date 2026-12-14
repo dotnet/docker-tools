@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -10,22 +11,29 @@ using Microsoft.DotNet.ImageBuilder.Oras;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
+// A base image observed at build time: its Docker-normalized reference and the top-level
+// manifest/index digest resolved for that reference.
+internal readonly record struct BaseImage(string Reference, string Digest);
+
+// Schema persisted in the public "application/vnd.microsoft.imagebuilder.image-info.v1" OCI referrer.
+internal sealed record ImageInfo(IReadOnlyList<BaseImage> BaseImages);
+
 internal sealed class ImageInfoMetadataService(IOrasService orasService)
 {
     public const string ArtifactType = "application/vnd.microsoft.imagebuilder.image-info.v1";
     public const string BaseImagesAnnotation = "vnd.microsoft.imagebuilder.base-images";
 
-    public Task<string> AttachBaseImagesAsync(
+    public Task<string> AttachAsync(
         string digestReference,
-        IReadOnlyDictionary<string, string> baseImages,
+        ImageInfo imageInfo,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(digestReference);
-        ArgumentNullException.ThrowIfNull(baseImages);
+        ArgumentNullException.ThrowIfNull(imageInfo);
 
         Dictionary<string, string> annotations = new()
         {
-            [BaseImagesAnnotation] = SerializeBaseImages(baseImages)
+            [BaseImagesAnnotation] = SerializeBaseImages(imageInfo.BaseImages)
         };
 
         return orasService.AttachArtifactAsync(
@@ -35,7 +43,7 @@ internal sealed class ImageInfoMetadataService(IOrasService orasService)
             cancellationToken: cancellationToken);
     }
 
-    public async Task<IReadOnlyDictionary<string, string>?> GetLatestBaseImagesAsync(
+    public async Task<ImageInfo?> GetLatestAsync(
         string reference,
         CancellationToken cancellationToken)
     {
@@ -49,29 +57,60 @@ internal sealed class ImageInfoMetadataService(IOrasService orasService)
             .OrderByDescending(referrer => referrer.Created)
             .FirstOrDefault();
 
-        if (latestReferrer?.Annotations?.TryGetValue(BaseImagesAnnotation, out string? json) != true
+        if (latestReferrer is null)
+        {
+            return null;
+        }
+
+        if (latestReferrer.Annotations?.TryGetValue(BaseImagesAnnotation, out string? json) != true
             || string.IsNullOrWhiteSpace(json))
         {
-            return null;
+            throw new InvalidDataException(
+                $"Referrer '{latestReferrer.Digest}' on '{reference}' is missing annotation '{BaseImagesAnnotation}'.");
         }
 
+        Dictionary<string, string?>? rawBaseImages;
         try
         {
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+            rawBaseImages = JsonSerializer.Deserialize<Dictionary<string, string?>>(json);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return null;
+            throw new InvalidDataException(
+                $"Referrer '{latestReferrer.Digest}' on '{reference}' has invalid JSON in '{BaseImagesAnnotation}'.",
+                ex);
         }
+
+        if (rawBaseImages is null)
+        {
+            throw new InvalidDataException(
+                $"Referrer '{latestReferrer.Digest}' on '{reference}' has null '{BaseImagesAnnotation}' metadata.");
+        }
+
+        List<BaseImage> baseImages = [];
+        foreach ((string baseReference, string? digest) in rawBaseImages)
+        {
+            if (string.IsNullOrWhiteSpace(baseReference) || string.IsNullOrWhiteSpace(digest))
+            {
+                throw new InvalidDataException(
+                    $"Referrer '{latestReferrer.Digest}' on '{reference}' has an empty base image reference or digest in '{BaseImagesAnnotation}'.");
+            }
+
+            baseImages.Add(new BaseImage(Reference: baseReference, Digest: digest));
+        }
+
+        return new ImageInfo(baseImages);
     }
 
-    public static string SerializeBaseImages(IReadOnlyDictionary<string, string> baseImages)
+    private static string SerializeBaseImages(IReadOnlyList<BaseImage> baseImages)
     {
         ArgumentNullException.ThrowIfNull(baseImages);
 
-        SortedDictionary<string, string> sortedBaseImages = new(
-            baseImages.ToDictionary(pair => pair.Key, pair => pair.Value),
-            StringComparer.Ordinal);
+        SortedDictionary<string, string> sortedBaseImages = [with(StringComparer.Ordinal)];
+        foreach (BaseImage baseImage in baseImages)
+        {
+            sortedBaseImages[baseImage.Reference] = baseImage.Digest;
+        }
 
         return JsonSerializer.Serialize(sortedBaseImages);
     }

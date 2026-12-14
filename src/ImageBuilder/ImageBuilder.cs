@@ -162,6 +162,7 @@ public static class ImageBuilder
             builder.Services.AddSingleton<DockerCli>();
             builder.Services.AddSingleton<DockerImageBuilder>();
             builder.Services.AddSingleton<ImageInfoMetadataService>();
+            builder.Services.AddSingleton<ImagePublisher>();
             builder.Services.AddSingleton<ICommand, BuildxCommand>();
             builder.Services.AddSingleton<ICommand, CheckBaseImagesCommand>();
             builder.Services.AddSingleton<ICommand, GraphCommand>();

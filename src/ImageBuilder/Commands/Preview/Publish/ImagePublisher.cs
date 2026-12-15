@@ -5,7 +5,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 using Microsoft.DotNet.ImageBuilder.Oras;
@@ -13,13 +12,21 @@ using OciDescriptor = OrasProject.Oras.Oci.Descriptor;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Publish;
 
+// A problem that stops publishing: invalid input, or a registry operation that threw.
+internal sealed record PublishError(string Message, Exception? Exception)
+{
+    public PublishError(string message) : this(message, Exception: null)
+    {
+    }
+}
+
 internal sealed class ImagePublisher(
     DockerCli dockerCli,
     IOrasService orasService,
     ICopyImageService copyImageService,
     ILogger<ImagePublisher> logger)
 {
-    private const int MaxConcurrency = 8;
+    private const int MaxDegreeOfParallelism = 8;
 
     private interface IStagedArtifact
     {
@@ -90,111 +97,106 @@ internal sealed class ImagePublisher(
         };
     }
 
-    public async Task<ImageArtifactDetails> PublishAsync(
+    public Task<Result<ImageArtifactDetails, PublishError[]>> PublishAsync(
         Manifest manifest,
         ImageArtifactDetails stagedArtifacts,
         RegistryTarget destination,
+        CancellationToken cancellationToken) =>
+            GetImageManifestsToCopy(manifest, stagedArtifacts, destination)
+            .BindAsync(imageManifests =>
+                GetImageIndexesToCreate(manifest, imageManifests, destination)
+                // Create OCI image indexes in the staging registry first so future pre-publish steps
+                // (such as signing or attaching metadata referrers) can operate on both image manifests
+                // and image indexes before they are copied to the publish registry.
+                .BindAsync(CreateImageIndexesInStagingAsync, cancellationToken)
+                .BindAsync(imageIndexes => CopyToDestinationAsync(imageManifests, imageIndexes, cancellationToken)));
+
+    private Task<Result<StagedImageIndex[], PublishError[]>> CreateImageIndexesInStagingAsync(
+        PendingImageIndex[] pendingImageIndexes,
         CancellationToken cancellationToken)
     {
-        IReadOnlyList<StagedImageManifest> stagedImageManifests =
-            GetImageManifestsToCopy(manifest, stagedArtifacts, destination);
-
-        IReadOnlyList<PendingImageIndex> pendingImageIndexes =
-            GetImageIndexesToCreate(manifest, stagedImageManifests, destination);
-
-        // Create OCI image indexes in the staging registry first so future pre-publish steps
-        // (such as signing or attaching metadata referrers) can operate on both image manifests
-        // and image indexes before they are copied to the publish registry.
-        IReadOnlyList<StagedImageIndex> stagedImageIndexes =
-            await CreateImageIndexesInStagingAsync(pendingImageIndexes, cancellationToken);
-
-        await CopyArtifactsAsync(stagedImageManifests, cancellationToken);
-        await CopyArtifactsAsync(stagedImageIndexes, cancellationToken);
-
-        return new ImageArtifactDetails
-        {
-            Manifests = stagedImageManifests.ToDictionary(
-                manifest => manifest.Key.ToString(),
-                manifest => manifest.ToImageManifest()),
-            Indexes = stagedImageIndexes.ToDictionary(
-                index => index.Key.ToString(),
-                index => index.ToImageIndex()),
-        };
-    }
-
-    private async Task<IReadOnlyList<StagedImageIndex>> CreateImageIndexesInStagingAsync(
-        IReadOnlyList<PendingImageIndex> pendingImageIndexes,
-        CancellationToken cancellationToken)
-    {
-        List<StagedImageIndex> stagedImageIndexes = [];
-
-        // Groups by normalized staging registry (typically one) sequentially so each Docker login session is scoped cleanly.
         IEnumerable<IGrouping<string, PendingImageIndex>> pendingIndexesByRegistry =
             pendingImageIndexes.GroupBy(pendingImageIndex => pendingImageIndex.Staging.Registry);
 
-        foreach (IGrouping<string, PendingImageIndex> registryGroup in pendingIndexesByRegistry)
-        {
-            await using IAsyncDisposable _ = await dockerCli.LoginAsync(registryGroup.Key, cancellationToken);
-
-            (List<StagedImageIndex> succeeded, List<(PendingImageIndex Item, Exception Exception)> failures) =
-                await TaskHelper.RunConcurrentlyAsync(
-                    registryGroup,
-                    MaxConcurrency,
-                    async (pendingImageIndex, ct) =>
-                    {
-                        logger.LogInformation(
-                            "Creating image index {Repository} [{Tags}] from {PlatformCount} platform(s)",
-                            pendingImageIndex.Staging,
-                            string.Join(", ", pendingImageIndex.Tags),
-                            pendingImageIndex.ManifestDigests.Length);
-
-                        string[] tagReferences = pendingImageIndex.Tags
-                            .Select(pendingImageIndex.Staging.WithTag)
-                            .ToArray();
-
-                        string[] manifestReferences = pendingImageIndex.ManifestDigests
-                            .Select(pendingImageIndex.Staging.WithDigest)
-                            .ToArray();
-
-                        await dockerCli.CreateImageIndexAsync(
-                            tagReferences: tagReferences,
-                            manifestReferences: manifestReferences,
-                            cancellationToken: ct);
-
-                        OciDescriptor descriptor = await orasService.GetDescriptorAsync(tagReferences[0], ct);
-                        return StagedImageIndex.FromPending(pendingImageIndex, descriptor.Digest);
-                    },
-                    cancellationToken);
-
-            ThrowIfFailed(
-                operationDescription: "create image index",
-                failures: failures,
-                describeItem: pending => $"'{pending.Key}' -> '{pending.Staging}' [{string.Join(", ", pending.Tags)}]");
-
-            stagedImageIndexes.AddRange(succeeded);
-        }
-
-        return stagedImageIndexes;
+        // Registries (typically one) run one at a time so each Docker login session is scoped cleanly.
+        return pendingIndexesByRegistry
+            .TraverseInParallelAsync(CreateImageIndexesInRegistryAsync, maxDegreeOfParallelism: 1, cancellationToken)
+            .MapAsync(stagedIndexesByRegistry => stagedIndexesByRegistry.SelectMany(stagedIndexes => stagedIndexes).ToArray())
+            .MapErrorAsync(errorsByRegistry => errorsByRegistry.SelectMany(errors => errors).ToArray());
     }
 
-    private async Task CopyArtifactsAsync(
-        IReadOnlyList<IStagedArtifact> stagedArtifacts,
+    private async Task<Result<StagedImageIndex[], PublishError[]>> CreateImageIndexesInRegistryAsync(
+        IGrouping<string, PendingImageIndex> registryGroup,
         CancellationToken cancellationToken)
     {
-        List<(IStagedArtifact Item, Exception Exception)> failures =
-            await TaskHelper.RunConcurrentlyAsync(
-                stagedArtifacts,
-                MaxConcurrency,
-                CopyArtifactAsync,
-                cancellationToken);
+        await using IAsyncDisposable _ = await dockerCli.LoginAsync(registryGroup.Key, cancellationToken);
 
-        ThrowIfFailed(
-            operationDescription: "copy image",
-            failures: failures,
-            describeItem: artifact => $"'{artifact.Source.WithDigest(artifact.Digest)}' -> '{artifact.Destination}' [{string.Join(", ", artifact.Tags)}]");
+        return await registryGroup.TraverseInParallelAsync(
+            CreateImageIndexInStagingAsync,
+            MaxDegreeOfParallelism,
+            cancellationToken);
     }
 
-    private async Task CopyArtifactAsync(IStagedArtifact stagedArtifact, CancellationToken cancellationToken)
+    private async Task<Result<StagedImageIndex, PublishError>> CreateImageIndexInStagingAsync(
+        PendingImageIndex pendingImageIndex,
+        CancellationToken cancellationToken)
+    {
+        logger.LogInformation(
+            "Creating image index {Repository} [{Tags}] from {PlatformCount} platform(s)",
+            pendingImageIndex.Staging,
+            string.Join(", ", pendingImageIndex.Tags),
+            pendingImageIndex.ManifestDigests.Length);
+
+        string[] tagReferences = pendingImageIndex.Tags
+            .Select(pendingImageIndex.Staging.WithTag)
+            .ToArray();
+
+        string[] manifestReferences = pendingImageIndex.ManifestDigests
+            .Select(pendingImageIndex.Staging.WithDigest)
+            .ToArray();
+
+        try
+        {
+            await dockerCli.CreateImageIndexAsync(
+                tagReferences: tagReferences,
+                manifestReferences: manifestReferences,
+                cancellationToken: cancellationToken);
+
+            OciDescriptor descriptor = await orasService.GetDescriptorAsync(tagReferences[0], cancellationToken);
+            return StagedImageIndex.FromPending(pendingImageIndex, descriptor.Digest);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return new PublishError(
+                $"Failed to create image index '{pendingImageIndex.Key}' -> '{pendingImageIndex.Staging}' [{string.Join(", ", pendingImageIndex.Tags)}]",
+                ex);
+        }
+    }
+
+    private Task<Result<ImageArtifactDetails, PublishError[]>> CopyToDestinationAsync(
+        StagedImageManifest[] imageManifests,
+        StagedImageIndex[] imageIndexes,
+        CancellationToken cancellationToken) =>
+            CopyArtifactsAsync(imageManifests, cancellationToken)
+            .BindAsync(_ => CopyArtifactsAsync(imageIndexes, cancellationToken))
+            .MapAsync(_ => new ImageArtifactDetails
+            {
+                Manifests = imageManifests.ToDictionary(
+                    manifest => manifest.Key.ToString(),
+                    manifest => manifest.ToImageManifest()),
+                Indexes = imageIndexes.ToDictionary(
+                    index => index.Key.ToString(),
+                    index => index.ToImageIndex()),
+            });
+
+    private Task<Result<IStagedArtifact[], PublishError[]>> CopyArtifactsAsync(
+        IStagedArtifact[] stagedArtifacts,
+        CancellationToken cancellationToken) =>
+            stagedArtifacts.TraverseInParallelAsync(CopyArtifactAsync, MaxDegreeOfParallelism, cancellationToken);
+
+    private async Task<Result<IStagedArtifact, PublishError>> CopyArtifactAsync(
+        IStagedArtifact stagedArtifact,
+        CancellationToken cancellationToken)
     {
         RepositoryLocation destination = stagedArtifact.Destination;
         string digest = stagedArtifact.Digest;
@@ -207,7 +209,7 @@ internal sealed class ImagePublisher(
                 destination,
                 digest);
 
-            return;
+            return stagedArtifact;
         }
 
         string sourceDigestRef = $"{stagedArtifact.Source.Repository}@{digest}";
@@ -219,50 +221,38 @@ internal sealed class ImagePublisher(
             destination.Registry,
             string.Join(", ", destinationTagNames));
 
-        await copyImageService.ImportImageAsync(
-            destTagNames: destinationTagNames,
-            destAcrName: destination.Registry,
-            srcTagName: sourceDigestRef,
-            copyReferrers: true,
-            cancellationToken: cancellationToken,
-            srcRegistryName: stagedArtifact.Source.Registry);
-    }
-
-    private void ThrowIfFailed<TItem>(
-        string operationDescription,
-        List<(TItem Item, Exception Exception)> failures,
-        Func<TItem, string> describeItem)
-    {
-        if (failures.Count == 0)
+        try
         {
-            return;
-        }
+            await copyImageService.ImportImageAsync(
+                destTagNames: destinationTagNames,
+                destAcrName: destination.Registry,
+                srcTagName: sourceDigestRef,
+                copyReferrers: true,
+                cancellationToken: cancellationToken,
+                srcRegistryName: stagedArtifact.Source.Registry);
 
-        foreach ((TItem item, Exception exception) in failures)
+            return stagedArtifact;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            logger.LogError(exception, "Failed to {Operation} {Item}", operationDescription, describeItem(item));
+            return new PublishError(
+                $"Failed to copy '{stagedArtifact.Source.WithDigest(digest)}' -> '{destination}' [{string.Join(", ", stagedArtifact.Tags)}]",
+                ex);
         }
-
-        string failureLines = string.Join(
-            Environment.NewLine,
-            failures.Select(failure => $"- {describeItem(failure.Item)}: {failure.Exception.Message}"));
-
-        throw new InvalidOperationException(
-            $"Failed to {operationDescription} ({failures.Count} failure(s)):{Environment.NewLine}{failureLines}");
     }
-
     // Pairs each staged image manifest with its manifest platform and where it will be copied to.
-    private static StagedImageManifest[] GetImageManifestsToCopy(
+    private static Result<StagedImageManifest[], PublishError[]> GetImageManifestsToCopy(
         Manifest manifest,
         ImageArtifactDetails stagedArtifacts,
         RegistryTarget destination)
     {
-        List<string> errors = [];
+        List<PublishError> errors = [];
 
         if (stagedArtifacts.Indexes.Count > 0)
         {
-            errors.Add($"Image indexes are not accepted as publish input ({string.Join(", ", stagedArtifacts.Indexes.Keys)});"
-                + " publish creates image indexes from the manifest's shared tags.");
+            errors.Add(new PublishError(
+                $"Image indexes are not accepted as publish input ({string.Join(", ", stagedArtifacts.Indexes.Keys)});"
+                + " publish creates image indexes from the manifest's shared tags."));
         }
 
         PlatformEntry[] platformEntries = manifest.GetAllPlatformEntries().ToArray();
@@ -270,7 +260,7 @@ internal sealed class ImagePublisher(
         IEnumerable<string> undefinedPlatformKeys = stagedArtifacts.Manifests.Keys.Where(key => !platformKeys.Contains(key));
         foreach (string key in undefinedPlatformKeys)
         {
-            errors.Add($"Platform '{key}' is not defined in the manifest.");
+            errors.Add(new PublishError($"Platform '{key}' is not defined in the manifest."));
         }
 
         List<StagedImageManifest> stagedImageManifests = [];
@@ -283,15 +273,16 @@ internal sealed class ImagePublisher(
 
             if (string.IsNullOrWhiteSpace(imageManifest.Registry) || string.IsNullOrWhiteSpace(imageManifest.Digest))
             {
-                errors.Add($"Platform '{platformEntry.Key}' has no source registry or digest (was it pushed?).");
+                errors.Add(new PublishError($"Platform '{platformEntry.Key}' has no source registry or digest (was it pushed?)."));
                 continue;
             }
 
             RepositoryLocation source = new(registry: imageManifest.Registry, repository: imageManifest.Repository);
             RepositoryLocation target = destination.GetRepositoryLocation(platformEntry.Repo);
+
             if (source != target && imageManifest.Tags.Length == 0)
             {
-                errors.Add($"Platform '{platformEntry.Key}' has no tags to copy to '{target}'.");
+                errors.Add(new PublishError($"Platform '{platformEntry.Key}' has no tags to copy to '{target}'."));
                 continue;
             }
 
@@ -305,12 +296,16 @@ internal sealed class ImagePublisher(
             stagedImageManifests.Add(imageManifestToCopy);
         }
 
-        ThrowIfInvalidInputs(errors);
-        return [.. stagedImageManifests];
+        if (errors.Count > 0)
+        {
+            return errors.ToArray();
+        }
+
+        return stagedImageManifests.ToArray();
     }
 
     // An image gets an image index when it has shared tags and at least one of its platforms was built.
-    private static PendingImageIndex[] GetImageIndexesToCreate(
+    private static Result<PendingImageIndex[], PublishError[]> GetImageIndexesToCreate(
         Manifest manifest,
         IReadOnlyList<StagedImageManifest> stagedImageManifests,
         RegistryTarget destination)
@@ -318,7 +313,7 @@ internal sealed class ImagePublisher(
         Dictionary<PlatformKey, StagedImageManifest> stagedImageManifestsByKey =
             stagedImageManifests.ToDictionary(stagedImageManifest => stagedImageManifest.Key);
 
-        List<string> errors = [];
+        List<PublishError> errors = [];
         List<PendingImageIndex> pendingImageIndexes = [];
 
         IEnumerable<ImageEntry> imagesWithSharedTags =
@@ -345,9 +340,9 @@ internal sealed class ImagePublisher(
                 IEnumerable<PlatformKey> missingPlatformKeys =
                     platformKeys.Where(key => !stagedImageManifestsByKey.ContainsKey(key));
 
-                errors.Add(
+                errors.Add(new PublishError(
                     $"Image '{imageEntry.Key}' is missing expected platform(s) required for its shared tags: "
-                    + string.Join(", ", missingPlatformKeys));
+                    + string.Join(", ", missingPlatformKeys)));
 
                 continue;
             }
@@ -359,9 +354,10 @@ internal sealed class ImagePublisher(
 
             if (sources.Length != 1)
             {
-                errors.Add(
+                errors.Add(new PublishError(
                     $"Image '{imageEntry.Key}' has platforms across multiple source repositories ({string.Join(", ", sources)});"
-                    + " all platforms of an image index must share one source repository.");
+                    + " all platforms of an image index must share one source repository."));
+
                 continue;
             }
 
@@ -375,18 +371,11 @@ internal sealed class ImagePublisher(
             pendingImageIndexes.Add(imageIndexToCreate);
         }
 
-        ThrowIfInvalidInputs(errors);
-        return [.. pendingImageIndexes];
-    }
-
-    private static void ThrowIfInvalidInputs(List<string> errors)
-    {
         if (errors.Count > 0)
         {
-            throw new ImageBuilderConfigurationException($"""
-                Invalid publish inputs ({errors.Count} issue(s)):
-                {string.Join(Environment.NewLine, errors.Select(error => $"- {error}"))}
-                """);
+            return errors.ToArray();
         }
+
+        return pendingImageIndexes.ToArray();
     }
 }

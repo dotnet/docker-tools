@@ -22,7 +22,7 @@ internal sealed class PublishCommand(
         return command;
     }
 
-    private async Task ExecuteAsync(PublishOptions options, CancellationToken cancellationToken)
+    private async Task<int> ExecuteAsync(PublishOptions options, CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(options.ManifestFilePath);
 
@@ -33,17 +33,37 @@ internal sealed class PublishCommand(
         ImageArtifactDetails stagedArtifacts = LoadAndMergeStagedArtifacts(options.InputDirectoryPath);
         RegistryTarget destination = new(registry: destinationRegistry, repoPrefix: options.RepoPrefix);
 
-        ImageArtifactDetails publishedArtifacts = await imagePublisher.PublishAsync(
+        Result<ImageArtifactDetails, PublishError[]> publishResult = await imagePublisher.PublishAsync(
             manifest: manifestFile.Manifest,
             stagedArtifacts: stagedArtifacts,
             destination: destination,
             cancellationToken: cancellationToken);
 
-        if (!string.IsNullOrWhiteSpace(options.OutputFilePath))
+        return publishResult.Match(
+            onValue: publishedArtifacts => WriteOutput(publishedArtifacts, options.OutputFilePath),
+            onError: ReportFailure);
+    }
+
+    private int WriteOutput(ImageArtifactDetails publishedArtifacts, string? outputFilePath)
+    {
+        if (!string.IsNullOrWhiteSpace(outputFilePath))
         {
-            FileInfo writtenFile = ImageArtifactDetailsSerializer.Save(publishedArtifacts, options.OutputFilePath);
+            FileInfo writtenFile = ImageArtifactDetailsSerializer.Save(publishedArtifacts, outputFilePath);
             logger.LogInformation("Wrote published image artifact details to {OutputPath}", writtenFile.FullName);
         }
+
+        return 0;
+    }
+
+    private int ReportFailure(PublishError[] errors)
+    {
+        foreach (PublishError error in errors)
+        {
+            logger.LogError(error.Exception, "{Error}", error.Message);
+        }
+
+        logger.LogError("Publish failed with {ErrorCount} error(s).", errors.Length);
+        return 1;
     }
 
     private ImageArtifactDetails LoadAndMergeStagedArtifacts(string inputDirectoryPath)

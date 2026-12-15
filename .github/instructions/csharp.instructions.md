@@ -56,6 +56,7 @@ Symbol kind | Naming pattern | Use for
 --- | --- | ---
 Method | `Create` | Static factory methods (prefer constructors where possible).
 Method | `.*Async` | All `async` methods or methods returning `Task<>`.
+Method | `Try.*` | Methods that return `bool` for success and hand back their result through an `out` parameter (annotate nullable results with `[NotNullWhen(true)]`).
 Type | `.*Command` | CLI commands.
 
 Special rules for string parameter and variable names:

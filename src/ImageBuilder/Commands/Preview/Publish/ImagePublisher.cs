@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models;
@@ -111,8 +112,7 @@ internal sealed class ImagePublisher(
 
         await CopyArtifactsAsync(validated.StagedImageManifests, cancellationToken);
 
-        List<StagedImageIndex> allStagedImageIndexes =
-            [.. createdImageIndexes, .. validated.PreExistingImageIndexes];
+        List<StagedImageIndex> allStagedImageIndexes = [.. createdImageIndexes, .. validated.PreExistingImageIndexes];
         await CopyArtifactsAsync(allStagedImageIndexes, cancellationToken);
 
         return new ImageArtifactDetails
@@ -255,6 +255,7 @@ internal sealed class ImagePublisher(
     {
         Dictionary<PlatformKey, PlatformEntry> platformsByKey =
             manifest.GetAllPlatformEntries().ToDictionary(entry => entry.Key);
+
         Dictionary<ImageKey, ImageEntry> imagesByKey =
             manifest.GetAllImageEntries().ToDictionary(entry => entry.Key);
 
@@ -263,9 +264,12 @@ internal sealed class ImagePublisher(
         Dictionary<PlatformKey, StagedImageManifest> stagedImageManifestsByKey = [];
         foreach (KeyValuePair<string, ImageManifest> entry in stagedArtifacts.Manifests)
         {
-            StagedImageManifest? stagedImageManifest =
-                TryValidateStagedImageManifest(entry, platformsByKey, destination, errors);
-            if (stagedImageManifest is not null)
+            if (TryValidateStagedImageManifest(
+                    entry,
+                    platformsByKey,
+                    destination,
+                    errors,
+                    out StagedImageManifest? stagedImageManifest))
             {
                 stagedImageManifestsByKey[stagedImageManifest.Key] = stagedImageManifest;
             }
@@ -288,9 +292,12 @@ internal sealed class ImagePublisher(
 
                 pendingImageIndexKeys.Add(imageEntry.Key);
 
-                PendingImageIndex? pendingImageIndex =
-                    TryValidatePendingImageIndex(imageEntry, stagedImageManifestsByKey, destination, errors);
-                if (pendingImageIndex is not null)
+                if (TryValidatePendingImageIndex(
+                        imageEntry,
+                        stagedImageManifestsByKey,
+                        destination,
+                        errors,
+                        out PendingImageIndex? pendingImageIndex))
                 {
                     pendingImageIndexes.Add(pendingImageIndex);
                 }
@@ -300,9 +307,13 @@ internal sealed class ImagePublisher(
         List<StagedImageIndex> preExistingImageIndexes = [];
         foreach (KeyValuePair<string, ImageIndex> entry in stagedArtifacts.Indexes)
         {
-            StagedImageIndex? stagedImageIndex =
-                TryValidatePreExistingImageIndex(entry, imagesByKey, pendingImageIndexKeys, destination, errors);
-            if (stagedImageIndex is not null)
+            if (TryValidatePreExistingImageIndex(
+                    entry,
+                    imagesByKey,
+                    pendingImageIndexKeys,
+                    destination,
+                    errors,
+                    out StagedImageIndex? stagedImageIndex))
             {
                 preExistingImageIndexes.Add(stagedImageIndex);
             }
@@ -327,22 +338,25 @@ internal sealed class ImagePublisher(
             PreExistingImageIndexes: preExistingImageIndexes);
     }
 
-    private static StagedImageManifest? TryValidateStagedImageManifest(
+    private static bool TryValidateStagedImageManifest(
         KeyValuePair<string, ImageManifest> entry,
         Dictionary<PlatformKey, PlatformEntry> platformsByKey,
         RegistryTarget destinationTarget,
-        List<string> errors)
+        List<string> errors,
+        [NotNullWhen(true)] out StagedImageManifest? stagedImageManifest)
     {
+        stagedImageManifest = null;
+
         if (!PlatformKey.TryParse(entry.Key, out PlatformKey platformKey))
         {
             errors.Add($"'{entry.Key}' is not a valid platform key (expected '{PlatformKey.Format}').");
-            return null;
+            return false;
         }
 
         if (!platformsByKey.TryGetValue(platformKey, out PlatformEntry? platformEntry))
         {
             errors.Add($"Platform '{platformKey}' is not defined in the manifest.");
-            return null;
+            return false;
         }
 
         RepositoryLocation destination = destinationTarget.GetRepositoryLocation(platformEntry.Repo);
@@ -357,30 +371,34 @@ internal sealed class ImagePublisher(
                 out RepositoryLocation sourceLocation,
                 out string validatedDigest))
         {
-            return null;
+            return false;
         }
 
-        return new StagedImageManifest(
+        stagedImageManifest = new StagedImageManifest(
             Key: platformEntry.Key,
             Source: sourceLocation,
             Destination: destination,
             Digest: validatedDigest,
             Tags: entry.Value.Tags);
+        return true;
     }
 
-    private static PendingImageIndex? TryValidatePendingImageIndex(
+    private static bool TryValidatePendingImageIndex(
         ImageEntry imageEntry,
         Dictionary<PlatformKey, StagedImageManifest> stagedImageManifestsByKey,
         RegistryTarget destinationTarget,
-        List<string> errors)
+        List<string> errors,
+        [NotNullWhen(true)] out PendingImageIndex? pendingImageIndex)
     {
+        pendingImageIndex = null;
+
         PlatformKey[] declaredKeys = imageEntry.GetPlatformEntries().Select(entry => entry.Key).ToArray();
         PlatformKey[] missingPlatformKeys = declaredKeys.Where(key => !stagedImageManifestsByKey.ContainsKey(key)).ToArray();
 
         if (missingPlatformKeys.Length > 0)
         {
             errors.Add($"Image '{imageEntry.Key}' is missing expected platform(s) required for its shared tags: {string.Join(", ", missingPlatformKeys)}.");
-            return null;
+            return false;
         }
 
         StagedImageManifest[] stagedImageManifests = declaredKeys.Select(key => stagedImageManifestsByKey[key]).ToArray();
@@ -392,40 +410,44 @@ internal sealed class ImagePublisher(
         if (distinctSources.Length != 1)
         {
             errors.Add($"Image '{imageEntry.Key}' has platforms across multiple source repositories ({string.Join(", ", distinctSources)}); all platforms of an image index must share one source repository.");
-            return null;
+            return false;
         }
 
-        return new PendingImageIndex(
+        pendingImageIndex = new PendingImageIndex(
             Key: imageEntry.Key,
             Staging: distinctSources[0],
             Destination: destinationTarget.GetRepositoryLocation(imageEntry.Repo),
             ManifestDigests: stagedImageManifests.Select(stagedImageManifest => stagedImageManifest.Digest).ToArray(),
             Tags: imageEntry.Image.SharedTags);
+        return true;
     }
 
-    private static StagedImageIndex? TryValidatePreExistingImageIndex(
+    private static bool TryValidatePreExistingImageIndex(
         KeyValuePair<string, ImageIndex> entry,
         Dictionary<ImageKey, ImageEntry> imagesByKey,
         HashSet<ImageKey> pendingImageIndexKeys,
         RegistryTarget destinationTarget,
-        List<string> errors)
+        List<string> errors,
+        [NotNullWhen(true)] out StagedImageIndex? stagedImageIndex)
     {
+        stagedImageIndex = null;
+
         if (!ImageKey.TryParse(entry.Key, out ImageKey imageKey))
         {
             errors.Add($"'{entry.Key}' is not a valid image key (expected '{ImageKey.Format}').");
-            return null;
+            return false;
         }
 
         if (!imagesByKey.TryGetValue(imageKey, out ImageEntry? imageEntry))
         {
             errors.Add($"Image '{imageKey}' is not defined in the manifest.");
-            return null;
+            return false;
         }
 
         if (pendingImageIndexKeys.Contains(imageEntry.Key))
         {
             errors.Add($"Image '{imageEntry.Key}' has both built platforms and a pre-existing image index in the input artifacts.");
-            return null;
+            return false;
         }
 
         RepositoryLocation destination = destinationTarget.GetRepositoryLocation(imageEntry.Repo);
@@ -440,16 +462,17 @@ internal sealed class ImagePublisher(
                 out RepositoryLocation sourceLocation,
                 out string validatedDigest))
         {
-            return null;
+            return false;
         }
 
-        return new StagedImageIndex(
+        stagedImageIndex = new StagedImageIndex(
             Key: imageEntry.Key,
             Source: sourceLocation,
             Destination: destination,
             Digest: validatedDigest,
             Tags: entry.Value.Tags,
             ManifestDigests: entry.Value.Manifests);
+        return true;
     }
 
     private static bool TryValidateArtifactTransfer(

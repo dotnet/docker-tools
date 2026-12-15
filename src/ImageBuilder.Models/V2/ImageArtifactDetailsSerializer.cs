@@ -59,6 +59,16 @@ public static class ImageArtifactDetailsSerializer
     {
         List<string> errors = [];
 
+        foreach (string key in details.Manifests.Keys.Where(key => !PlatformKey.TryParse(key, out _)))
+        {
+            errors.Add($"{nameof(ImageManifest)} key '{key}' is not a valid platform key (expected '{PlatformKey.Format}').");
+        }
+
+        foreach (string key in details.Indexes.Keys.Where(key => !ImageKey.TryParse(key, out _)))
+        {
+            errors.Add($"{nameof(ImageIndex)} key '{key}' is not a valid image key (expected '{ImageKey.Format}').");
+        }
+
         HashSet<string> manifestDigests = details.Manifests.Values
             .Select(manifest => manifest.Digest)
             .OfType<string>()

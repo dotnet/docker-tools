@@ -18,6 +18,8 @@ This doesn't mean DRY or zero duplication - what it does mean is:
 
 - Never use the null-forgiving operator.
 - Do not overly nest method and constructor calls.
+- Keep complex expressions out of `for` and `foreach` declarations.
+  Consider assigning collections to a local variable with a descriptive name instead.
 - Do not use optional method parameters, because this encourages tacking on extra parameters to existing methods instead of re-thinking abstractions.
 - Accept and pass `CancellationToken`s through all async methods.
 

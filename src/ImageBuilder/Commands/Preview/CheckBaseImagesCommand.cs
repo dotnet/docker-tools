@@ -45,6 +45,11 @@ internal sealed class CheckBaseImagesCommand(
         Description = "Prefix to add to repository names when checking"
     };
 
+    private static readonly Option<string?> MirrorRegistryOption = new("--mirror-registry")
+    {
+        Description = "Mirror registry prefix (e.g. 'myacr.azurecr.io/mirror/') to use when checking external base images"
+    };
+
     private enum BaseImageStatus
     {
         UpToDate,
@@ -67,7 +72,8 @@ internal sealed class CheckBaseImagesCommand(
             ManifestArgument,
             KeyOption,
             RegistryOverrideOption,
-            RepoPrefixOption
+            RepoPrefixOption,
+            MirrorRegistryOption
         };
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(
@@ -75,6 +81,7 @@ internal sealed class CheckBaseImagesCommand(
             selectedPlatformKeys: parseResult.GetValue(KeyOption) ?? [],
             registryOverride: parseResult.GetValue(RegistryOverrideOption),
             repoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
+            mirrorRegistry: parseResult.GetValue(MirrorRegistryOption),
             cancellationToken: cancellationToken));
 
         return command;
@@ -85,6 +92,7 @@ internal sealed class CheckBaseImagesCommand(
         PlatformKey[] selectedPlatformKeys,
         string? registryOverride,
         string repoPrefix,
+        string? mirrorRegistry,
         CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
@@ -95,6 +103,10 @@ internal sealed class CheckBaseImagesCommand(
                 + $" Specify {RegistryOverrideOption.Name} or set 'registry' in the manifest.");
 
         RegistryTarget registryTarget = new(registry: registry, repoPrefix: repoPrefix);
+        string? manifestRegistry = string.IsNullOrWhiteSpace(manifestFile.Manifest.Registry)
+            ? null
+            : RegistryTarget.NormalizeRegistry(manifestFile.Manifest.Registry);
+        string? normalizedMirrorPrefix = NormalizeMirrorPrefix(mirrorRegistry);
 
         PlatformKey[] targetKeys = selectedPlatformKeys.Length > 0
             ? selectedPlatformKeys
@@ -108,6 +120,8 @@ internal sealed class CheckBaseImagesCommand(
             imageInfoMetadataService,
             dependencyGraph,
             registryTarget,
+            manifestRegistry,
+            normalizedMirrorPrefix,
             concurrencyGate);
 
         Dictionary<PlatformKey, BaseImageCheckResult> checkResults =
@@ -143,11 +157,24 @@ internal sealed class CheckBaseImagesCommand(
             _ => throw new InvalidOperationException($"Unexpected base image check status '{result.Status}'.")
         };
 
+    private static string? NormalizeMirrorPrefix(string? mirrorRegistry)
+    {
+        if (string.IsNullOrWhiteSpace(mirrorRegistry))
+        {
+            return null;
+        }
+
+        string trimmed = mirrorRegistry.Trim().TrimEnd('/');
+        return $"{trimmed}/";
+    }
+
     private sealed class BaseImageChecker(
         IOrasService orasService,
         ImageInfoMetadataService imageInfoMetadataService,
         DependencyGraph dependencyGraph,
         RegistryTarget registryTarget,
+        string? manifestRegistry,
+        string? mirrorPrefix,
         SemaphoreSlim concurrencyGate)
     {
         private readonly ParentImageReferenceMap _parentReferenceMap = new(dependencyGraph, registryTarget);
@@ -237,10 +264,9 @@ internal sealed class CheckBaseImagesCommand(
 
             foreach (BaseImage baseImage in imageInfo.BaseImages)
             {
-                string lookupReference =
-                    _parentReferenceMap.MapCanonicalToTarget(platformKey, baseImage.Reference);
+                string lookupReference = GetLookupReference(platformKey, baseImage.Reference);
 
-                // BuildKit provenance materials record the top-level manifest/index digest for a base
+                // Base image metadata records the top-level manifest/index digest for a base
                 // image tag, which matches the descriptor digest returned by ORAS.
                 string? liveDigest = await GetCachedLiveDigestAsync(lookupReference, cancellationToken);
 
@@ -256,6 +282,35 @@ internal sealed class CheckBaseImagesCommand(
             }
 
             return BaseImageCheckResult.UpToDate;
+        }
+
+        private string GetLookupReference(PlatformKey platformKey, string canonicalReference)
+        {
+            if (_parentReferenceMap.TryMapCanonicalToTarget(
+                platformKey: platformKey,
+                canonicalReference: canonicalReference,
+                out string? targetReference))
+            {
+                return targetReference;
+            }
+
+            if (mirrorPrefix is null)
+            {
+                return canonicalReference;
+            }
+
+            ImageName parsed = ImageName.ParseNormalized(canonicalReference);
+            if (manifestRegistry is not null
+                && string.Equals(parsed.Registry, manifestRegistry, StringComparison.OrdinalIgnoreCase))
+            {
+                return canonicalReference;
+            }
+
+            string mirroredPath = string.Equals(parsed.Registry, DockerHelper.DockerHubRegistry, StringComparison.OrdinalIgnoreCase)
+                ? DockerHelper.TrimRegistry(canonicalReference, parsed.Registry)
+                : canonicalReference;
+
+            return $"{mirrorPrefix}{mirroredPath}";
         }
 
         private Task<string?> GetCachedLiveDigestAsync(

@@ -288,9 +288,9 @@ internal sealed class DockerImageBuilder(
 
         if (isRedirected && CanImportIntoRegistry(parsedBuildReference))
         {
-            string? targetDigest = await TryGetDigestAsync(dockerfileBaseImage.BuildReference, cancellationToken);
             if (isDependsOnParent)
             {
+                string? targetDigest = await TryGetDigestAsync(dockerfileBaseImage.BuildReference, cancellationToken);
                 if (targetDigest is not null)
                 {
                     return targetDigest;
@@ -304,21 +304,11 @@ internal sealed class DockerImageBuilder(
             }
             else
             {
-                string? canonicalDigest = await TryGetDigestAsync(dockerfileBaseImage.CanonicalReference, cancellationToken);
-                if (targetDigest is null
-                    || (canonicalDigest is not null
-                        && !string.Equals(targetDigest, canonicalDigest, StringComparison.OrdinalIgnoreCase)))
-                {
-                    await ImportBaseImageAsync(
-                        sourceReference: dockerfileBaseImage.CanonicalReference,
-                        destinationImage: parsedBuildReference,
-                        copyReferrers: false,
-                        cancellationToken: cancellationToken);
-                }
-                else
-                {
-                    return targetDigest;
-                }
+                await ImportBaseImageAsync(
+                    sourceReference: dockerfileBaseImage.CanonicalReference,
+                    destinationImage: parsedBuildReference,
+                    copyReferrers: false,
+                    cancellationToken: cancellationToken);
             }
         }
 

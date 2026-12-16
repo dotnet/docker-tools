@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
@@ -22,9 +23,12 @@ internal sealed class ParentImageReferenceMap(
         string TargetReference);
 
     // Translates a recorded canonical parent reference to the target registry/repo-prefix.
-    // External base images (not DependsOn parents) pass through unchanged.
+    // Returns false for external base images (not DependsOn parents).
     // Assumes every DependsOn parent is published at registryTarget (which checkBaseImages also verifies).
-    public string MapCanonicalToTarget(PlatformKey platformKey, string canonicalReference)
+    public bool TryMapCanonicalToTarget(
+        PlatformKey platformKey,
+        string canonicalReference,
+        [NotNullWhen(true)] out string? targetReference)
     {
         foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
         {
@@ -32,12 +36,14 @@ internal sealed class ParentImageReferenceMap(
             {
                 if (string.Equals(pair.CanonicalReference, canonicalReference, StringComparison.Ordinal))
                 {
-                    return pair.TargetReference;
+                    targetReference = pair.TargetReference;
+                    return true;
                 }
             }
         }
 
-        return canonicalReference;
+        targetReference = null;
+        return false;
     }
 
     private IEnumerable<ParentReferencePair> GetParentReferencePairs(PlatformKey dependencyKey)

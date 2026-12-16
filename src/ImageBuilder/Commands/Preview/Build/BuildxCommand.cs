@@ -40,29 +40,26 @@ internal sealed class BuildxCommand(
 
         string? registry = RegistryTarget.GetRegistry(manifestFile.Manifest, options.RegistryOverride);
 
-        RegistryTarget? pushTarget = null;
-        if (options.Push)
+        RegistryTarget? registryTarget = null;
+        if (options.Push || options.RegistryOverride is not null || !string.IsNullOrEmpty(options.RepoPrefix))
         {
-            string pushRegistry = registry
+            string targetRegistry = registry
                 ?? throw new ImageBuilderConfigurationException("No target registry is set."
                     + $" Specify {BuildxOptions.RegistryOverrideOption.Name} or set 'registry' in the manifest.");
 
-            pushTarget = new RegistryTarget(registry: pushRegistry, repoPrefix: options.RepoPrefix);
+            registryTarget = new RegistryTarget(registry: targetRegistry, repoPrefix: options.RepoPrefix);
         }
 
-        Dictionary<PlatformKey, ImageManifest> builtManifests;
-        await using (await dockerCli.LoginAsync(registry, cancellationToken))
-        {
-            builtManifests = await dockerImageBuilder.BuildAsync(
-                manifestFile: manifestFile,
-                dependencyGraph: dependencyGraph,
-                orderedPlatformKeys: orderedPlatformKeys,
-                buildArgOverrides: options.BuildArgs,
-                noCache: options.NoCache,
-                dockerBuildOptions: options.DockerBuildOptions,
-                pushTarget: pushTarget,
-                cancellationToken: cancellationToken);
-        }
+        Dictionary<PlatformKey, ImageManifest> builtManifests = await dockerImageBuilder.BuildAsync(
+            manifestFile: manifestFile,
+            dependencyGraph: dependencyGraph,
+            orderedPlatformKeys: orderedPlatformKeys,
+            buildArgOverrides: options.BuildArgs,
+            noCache: options.NoCache,
+            dockerBuildOptions: options.DockerBuildOptions,
+            registryTarget: registryTarget,
+            push: options.Push,
+            cancellationToken: cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(options.OutputFilePath))
         {

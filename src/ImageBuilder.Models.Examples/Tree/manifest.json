@@ -1,5 +1,5 @@
 {
-  "registry": "registry.example.com",
+  "registry": "mcr.microsoft.com",
   "repos": {
     "base": {
       "name": "example/base",

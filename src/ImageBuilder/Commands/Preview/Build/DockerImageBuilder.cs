@@ -18,6 +18,7 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
 internal sealed class DockerImageBuilder(
     IProcessRunner processRunner,
+    DockerCli dockerCli,
     IOrasService orasService,
     ImageInfoMetadataService imageInfoMetadataService,
     ILogger<DockerImageBuilder> logger)
@@ -26,32 +27,22 @@ internal sealed class DockerImageBuilder(
         PlatformKey Key,
         Repo Repo,
         string Platform,
-        bool SupportsBuildKit,
         string DockerfileFilePath,
         string BuildContextDirectoryPath,
         IReadOnlyList<ImageReference> ImageReferences,
-        IReadOnlyDictionary<string, string> BuildArgs,
+        IReadOnlyDictionary<string, string> ManifestBuildArgs,
+        IReadOnlyDictionary<string, string> CliBuildArgOverrides,
+        IReadOnlyDictionary<string, string> EffectiveBuildArgs,
         bool NoCache,
         IReadOnlyList<string> DockerBuildOptions);
 
-    private sealed record BuildKitPushOptions(
-        IReadOnlyList<ParentImageRedirect> ParentRedirects,
-        string MetadataFilePath);
-
     // On containerd image stores (such as Docker Desktop), BuildKit attaches an OCI provenance attestation
-    // manifest by default, which wraps single-platform builds in an OCI image index. This env var disables
-    // those attached attestation manifests without affecting --metadata-file provenance (BUILDX_METADATA_PROVENANCE),
-    // which stays enabled so we can read resolved base-image digests from the metadata file.
+    // manifest by default, which wraps single-platform builds in an OCI image index.
     private static readonly Dictionary<string, string> BuildEnvironment = new()
     {
         ["BUILDKIT_PROGRESS"] = "plain",
         ["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1"
     };
-
-    // Only Linux builds currently run on BuildKit (supporting --push, --build-context, and
-    // --metadata-file provenance); Windows builds use the classic Docker builder.
-    public static bool SupportsBuildKit(ImagePlatform imagePlatform) =>
-        imagePlatform.Platform.StartsWith("linux/", StringComparison.OrdinalIgnoreCase);
 
     public async Task<Dictionary<PlatformKey, ImageManifest>> BuildAsync(
         ManifestFile manifestFile,
@@ -60,7 +51,8 @@ internal sealed class DockerImageBuilder(
         IReadOnlyDictionary<string, string> buildArgOverrides,
         bool noCache,
         IReadOnlyList<string> dockerBuildOptions,
-        RegistryTarget? pushTarget,
+        RegistryTarget? registryTarget,
+        bool push,
         CancellationToken cancellationToken)
     {
         List<BuildStep> buildSteps = CreateBuildSteps(
@@ -71,166 +63,272 @@ internal sealed class DockerImageBuilder(
             noCache,
             dockerBuildOptions);
 
-        if (pushTarget is null)
+        string buildPlatform = await dockerCli.GetPlatformAsync(cancellationToken);
+
+        if (!push)
         {
-            return await BuildLocalImagesAsync(buildSteps, cancellationToken);
+            return await BuildLocalImagesAsync(buildSteps, registryTarget, buildPlatform, cancellationToken);
         }
 
+        ArgumentNullException.ThrowIfNull(registryTarget);
         EnsureAllPlatformsHaveTags(buildSteps);
-        return await BuildAndPushImagesAsync(dependencyGraph, buildSteps, pushTarget, cancellationToken);
+        return await BuildAndPushImagesAsync(buildSteps, registryTarget, buildPlatform, cancellationToken);
     }
 
     private async Task<Dictionary<PlatformKey, ImageManifest>> BuildLocalImagesAsync(
         IReadOnlyList<BuildStep> buildSteps,
+        RegistryTarget? registryTarget,
+        string buildPlatform,
         CancellationToken cancellationToken)
     {
         Dictionary<PlatformKey, ImageManifest> builtManifests = [];
-        foreach (BuildStep buildStep in buildSteps)
+        Dictionary<string, IAsyncDisposable> activeLogins = [with(StringComparer.OrdinalIgnoreCase)];
+
+        try
         {
-            builtManifests[buildStep.Key] = await BuildLocalImageAsync(buildStep, cancellationToken);
+            foreach (BuildStep buildStep in buildSteps)
+            {
+                IReadOnlyList<DockerfileBaseImage> baseImages = ParseDockerfileBaseImages(buildStep, buildPlatform);
+                foreach (DockerfileBaseImage baseImage in baseImages)
+                {
+                    ImageName parsedBaseImage = ImageName.ParseNormalized(baseImage.BuildReference);
+                    await EnsureLoggedInAsync(activeLogins, parsedBaseImage.Registry, cancellationToken);
+                }
+
+                string[] tags = GetTargetTags(buildStep, registryTarget);
+                await RunDockerBuildAsync(buildStep, tags, cancellationToken);
+
+                string repository = registryTarget is not null
+                    ? registryTarget.GetRepositoryLocation(buildStep.Repo).Repository
+                    : buildStep.Repo.Name;
+
+                builtManifests[buildStep.Key] = new ImageManifest
+                {
+                    Registry = registryTarget?.Registry,
+                    Repository = repository,
+                    Tags = buildStep.ImageReferences.Select(reference => reference.Tag).ToArray()
+                };
+            }
+        }
+        finally
+        {
+            await DisposeLoginsAsync(activeLogins);
         }
 
         return builtManifests;
     }
 
     private async Task<Dictionary<PlatformKey, ImageManifest>> BuildAndPushImagesAsync(
-        DependencyGraph dependencyGraph,
         IReadOnlyList<BuildStep> buildSteps,
         RegistryTarget pushTarget,
+        string buildPlatform,
         CancellationToken cancellationToken)
     {
-        ParentImageReferenceMap parentReferenceMap = new(dependencyGraph, pushTarget);
         Dictionary<PlatformKey, ImageManifest> builtManifests = [];
-        Dictionary<PlatformKey, string> pushedDigests = [];
+        Dictionary<string, string> resolvedDigests = [with(StringComparer.Ordinal)];
+        HashSet<string> builtReferences = [with(StringComparer.Ordinal)];
+        Dictionary<string, string> pulledPlatforms = [with(StringComparer.Ordinal)];
+        Dictionary<string, IAsyncDisposable> activeLogins = [with(StringComparer.OrdinalIgnoreCase)];
 
-        foreach (BuildStep buildStep in buildSteps)
+        try
         {
-            IReadOnlyList<ParentImageRedirect> parentRedirects =
-                parentReferenceMap.GetBuiltParentRedirects(buildStep.Key, pushedDigests);
+            await EnsureLoggedInAsync(activeLogins, pushTarget.Registry, cancellationToken);
 
-            (ImageManifest imageManifest, string digest) = buildStep.SupportsBuildKit
-                ? await BuildAndPushLinuxAsync(buildStep, pushTarget, parentRedirects, cancellationToken)
-                : await BuildAndPushClassicAsync(buildStep, pushTarget, cancellationToken);
+            foreach (BuildStep buildStep in buildSteps)
+            {
+                IReadOnlyList<BaseImage> baseImages = await PullAndRecordBaseImagesAsync(
+                    step: buildStep,
+                    buildPlatform: buildPlatform,
+                    resolvedDigests: resolvedDigests,
+                    builtReferences: builtReferences,
+                    pulledPlatforms: pulledPlatforms,
+                    activeLogins: activeLogins,
+                    cancellationToken: cancellationToken);
 
-            builtManifests[buildStep.Key] = imageManifest;
-            pushedDigests[buildStep.Key] = digest;
+                RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(buildStep.Repo);
+                string[] targetTags = GetTargetTags(buildStep, pushTarget);
+
+                await RunDockerBuildAsync(buildStep, targetTags, cancellationToken);
+
+                foreach (string targetTag in targetTags)
+                {
+                    await RunDockerCheckedAsync(
+                        arguments: ["push", targetTag],
+                        environment: null,
+                        logLevel: LogLevel.Information,
+                        cancellationToken: cancellationToken);
+                }
+
+                string representativeTag = targetTags[0];
+                Descriptor descriptor = await orasService.GetDescriptorAsync(representativeTag, cancellationToken);
+
+                foreach (string targetTag in targetTags)
+                {
+                    string normalizedTargetTag = ImageName.Normalize(targetTag);
+                    builtReferences.Add(normalizedTargetTag);
+                    resolvedDigests[normalizedTargetTag] = descriptor.Digest;
+                }
+
+                await imageInfoMetadataService.AttachAsync(
+                    digestReference: targetLocation.WithDigest(descriptor.Digest),
+                    imageInfo: new ImageInfo(baseImages),
+                    cancellationToken: cancellationToken);
+
+                builtManifests[buildStep.Key] = CreatePushedManifest(buildStep, targetLocation, descriptor.Digest);
+            }
+        }
+        finally
+        {
+            await DisposeLoginsAsync(activeLogins);
         }
 
         return builtManifests;
     }
 
-    private async Task<ImageManifest> BuildLocalImageAsync(BuildStep step, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<BaseImage>> PullAndRecordBaseImagesAsync(
+        BuildStep step,
+        string buildPlatform,
+        Dictionary<string, string> resolvedDigests,
+        HashSet<string> builtReferences,
+        Dictionary<string, string> pulledPlatforms,
+        Dictionary<string, IAsyncDisposable> activeLogins,
+        CancellationToken cancellationToken)
     {
-        List<string> arguments = CreateBuildArguments(
-            step,
-            tags: step.ImageReferences.Select(reference => reference.ToString()).ToArray(),
-            buildKitPushOptions: null);
+        IReadOnlyList<DockerfileBaseImage> dockerfileBaseImages = ParseDockerfileBaseImages(step, buildPlatform);
+        Dictionary<string, string> baseDigestsByCanonicalReference = [with(StringComparer.Ordinal)];
 
-        await RunDockerCheckedAsync(
+        foreach (DockerfileBaseImage dockerfileBaseImage in dockerfileBaseImages)
+        {
+            string digest;
+            if (builtReferences.Contains(dockerfileBaseImage.BuildReference))
+            {
+                digest = resolvedDigests[dockerfileBaseImage.BuildReference];
+            }
+            else
+            {
+                ImageName parsedBuildReference = ImageName.ParseNormalized(dockerfileBaseImage.BuildReference);
+
+                if (!resolvedDigests.TryGetValue(dockerfileBaseImage.BuildReference, out string? cachedDigest))
+                {
+                    if (!string.IsNullOrEmpty(parsedBuildReference.Digest))
+                    {
+                        cachedDigest = parsedBuildReference.Digest;
+                    }
+                    else
+                    {
+                        Descriptor descriptor = await orasService.GetDescriptorAsync(
+                            dockerfileBaseImage.BuildReference,
+                            cancellationToken);
+                        cachedDigest = descriptor.Digest;
+                    }
+
+                    resolvedDigests[dockerfileBaseImage.BuildReference] = cachedDigest;
+                }
+
+                digest = cachedDigest;
+
+                bool needsPull = !pulledPlatforms.TryGetValue(
+                    dockerfileBaseImage.BuildReference,
+                    out string? lastPulledPlatform)
+                    || !string.Equals(lastPulledPlatform, dockerfileBaseImage.Platform, StringComparison.OrdinalIgnoreCase);
+
+                if (needsPull)
+                {
+                    await EnsureLoggedInAsync(activeLogins, parsedBuildReference.Registry, cancellationToken);
+
+                    string pullReference = $"{parsedBuildReference.Registry}/{parsedBuildReference.Repo}@{digest}";
+                    await RunDockerCheckedAsync(
+                        arguments: ["pull", "--platform", dockerfileBaseImage.Platform, pullReference],
+                        environment: null,
+                        logLevel: LogLevel.Information,
+                        cancellationToken: cancellationToken);
+
+                    if (string.IsNullOrEmpty(parsedBuildReference.Digest))
+                    {
+                        await RunDockerCheckedAsync(
+                            arguments: ["tag", pullReference, dockerfileBaseImage.BuildReference],
+                            environment: null,
+                            logLevel: LogLevel.Information,
+                            cancellationToken: cancellationToken);
+                    }
+
+                    pulledPlatforms[dockerfileBaseImage.BuildReference] = dockerfileBaseImage.Platform;
+                }
+            }
+
+            baseDigestsByCanonicalReference[dockerfileBaseImage.CanonicalReference] = digest;
+        }
+
+        return baseDigestsByCanonicalReference
+            .Select(pair => new BaseImage(Reference: pair.Key, Digest: pair.Value))
+            .ToArray();
+    }
+
+    private static IReadOnlyList<DockerfileBaseImage> ParseDockerfileBaseImages(BuildStep step, string buildPlatform)
+    {
+        string dockerfileContent = File.ReadAllText(step.DockerfileFilePath);
+        try
+        {
+            return DockerfileBaseImageParser.Parse(
+                dockerfileContent: dockerfileContent,
+                targetPlatform: step.Platform,
+                manifestBuildArgs: step.ManifestBuildArgs,
+                cliBuildArgOverrides: step.CliBuildArgOverrides,
+                buildPlatform: buildPlatform);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidOperationException(
+                $"Failed to analyze Dockerfile '{step.DockerfileFilePath}' for platform '{step.Key}': {ex.Message}",
+                ex);
+        }
+    }
+
+    private Task RunDockerBuildAsync(
+        BuildStep step,
+        IReadOnlyList<string> tags,
+        CancellationToken cancellationToken)
+    {
+        List<string> arguments = CreateBuildArguments(step, tags);
+        return RunDockerCheckedAsync(
             arguments: [.. arguments],
             environment: BuildEnvironment,
             logLevel: LogLevel.Information,
             cancellationToken: cancellationToken);
-
-        return new ImageManifest
-        {
-            Repository = step.Repo.Name,
-            Tags = step.ImageReferences.Select(reference => reference.Tag).ToArray()
-        };
     }
 
-    private async Task<(ImageManifest Manifest, string Digest)> BuildAndPushLinuxAsync(
-        BuildStep step,
-        RegistryTarget pushTarget,
-        IReadOnlyList<ParentImageRedirect> parentRedirects,
+    private async Task EnsureLoggedInAsync(
+        Dictionary<string, IAsyncDisposable> activeLogins,
+        string registry,
         CancellationToken cancellationToken)
     {
-        RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(step.Repo);
-        string[] targetTags = step.ImageReferences
+        if (string.IsNullOrWhiteSpace(registry) || activeLogins.ContainsKey(registry))
+        {
+            return;
+        }
+
+        activeLogins[registry] = await dockerCli.LoginAsync(registry, cancellationToken);
+    }
+
+    private static async Task DisposeLoginsAsync(Dictionary<string, IAsyncDisposable> activeLogins)
+    {
+        foreach (IAsyncDisposable lease in activeLogins.Values)
+        {
+            await lease.DisposeAsync();
+        }
+    }
+
+    private static string[] GetTargetTags(BuildStep step, RegistryTarget? registryTarget)
+    {
+        if (registryTarget is null)
+        {
+            return step.ImageReferences.Select(reference => reference.ToString()).ToArray();
+        }
+
+        RepositoryLocation targetLocation = registryTarget.GetRepositoryLocation(step.Repo);
+        return step.ImageReferences
             .Select(reference => targetLocation.WithTag(reference.Tag))
             .ToArray();
-
-        string metadataFilePath = Path.Combine(Path.GetTempPath(), $"imagebuilder-metadata-{Guid.NewGuid():N}.json");
-        List<string> arguments = CreateBuildArguments(
-            step,
-            tags: targetTags,
-            buildKitPushOptions: new BuildKitPushOptions(parentRedirects, metadataFilePath));
-
-        try
-        {
-            await RunDockerCheckedAsync(
-                arguments: [.. arguments],
-                environment: BuildEnvironment,
-                logLevel: LogLevel.Information,
-                cancellationToken: cancellationToken);
-
-            BuildKitBuildMetadata metadata = await ReadBuildMetadataFileAsync(
-                step.Key,
-                metadataFilePath,
-                cancellationToken);
-
-            // Because we redirected built DependsOn parents via --build-context, BuildKit provenance
-            // records their target/staging references. Map those back to canonical references here so
-            // the --build-context workaround never leaks to callers.
-            IReadOnlyList<BaseImage> canonicalBaseImages =
-                RewriteRedirectedBaseImages(metadata.BaseImages, parentRedirects);
-
-            string digest = metadata.ContainerImageDigest;
-            await imageInfoMetadataService.AttachAsync(
-                targetLocation.WithDigest(digest),
-                new ImageInfo(canonicalBaseImages),
-                cancellationToken);
-
-            return (CreatePushedManifest(step, targetLocation, digest), digest);
-        }
-        finally
-        {
-            try
-            {
-                File.Delete(metadataFilePath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-            }
-        }
-    }
-
-    private async Task<(ImageManifest Manifest, string Digest)> BuildAndPushClassicAsync(
-        BuildStep step,
-        RegistryTarget pushTarget,
-        CancellationToken cancellationToken)
-    {
-        // Windows uses the classic Docker builder, which does not support BuildKit flags
-        // (--push, --build-context, --metadata-file). Build locally with canonical manifest
-        // tags so downstream FROM lines resolve from the local daemon, then tag and push.
-        await BuildLocalImageAsync(step, cancellationToken);
-
-        RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(step.Repo);
-
-        foreach (ImageReference sourceReference in step.ImageReferences)
-        {
-            string sourceTag = sourceReference.ToString();
-            string targetTag = targetLocation.WithTag(sourceReference.Tag);
-            if (!string.Equals(sourceTag, targetTag, StringComparison.Ordinal))
-            {
-                await RunDockerCheckedAsync(
-                    arguments: ["tag", sourceTag, targetTag],
-                    environment: null,
-                    logLevel: LogLevel.Information,
-                    cancellationToken: cancellationToken);
-            }
-
-            await RunDockerCheckedAsync(
-                arguments: ["push", targetTag],
-                environment: null,
-                logLevel: LogLevel.Information,
-                cancellationToken: cancellationToken);
-        }
-
-        string representativeTag = targetLocation.WithTag(step.ImageReferences[0].Tag);
-        Descriptor descriptor = await orasService.GetDescriptorAsync(representativeTag, cancellationToken);
-
-        return (CreatePushedManifest(step, targetLocation, descriptor.Digest), descriptor.Digest);
     }
 
     private static List<BuildStep> CreateBuildSteps(
@@ -256,15 +354,17 @@ internal sealed class DockerImageBuilder(
                 continue;
             }
 
+            IReadOnlyDictionary<string, string> manifestBuildArgs = platformEntry.ImagePlatform.BuildArgs;
             buildSteps.Add(new BuildStep(
                 Key: platformEntry.Key,
                 Repo: platformEntry.Repo,
                 Platform: platformEntry.ImagePlatform.Platform,
-                SupportsBuildKit: SupportsBuildKit(platformEntry.ImagePlatform),
                 DockerfileFilePath: dockerfileFilePath,
                 BuildContextDirectoryPath: buildContextDirectoryPath,
                 ImageReferences: [.. platformEntry.GetPlatformReferences()],
-                BuildArgs: platformEntry.ImagePlatform.BuildArgs.WithOverrides(buildArgOverrides),
+                ManifestBuildArgs: manifestBuildArgs,
+                CliBuildArgOverrides: buildArgOverrides,
+                EffectiveBuildArgs: manifestBuildArgs.WithOverrides(buildArgOverrides),
                 NoCache: noCache,
                 DockerBuildOptions: dockerBuildOptions));
         }
@@ -298,10 +398,7 @@ internal sealed class DockerImageBuilder(
         }
     }
 
-    private static List<string> CreateBuildArguments(
-        BuildStep step,
-        IReadOnlyList<string> tags,
-        BuildKitPushOptions? buildKitPushOptions)
+    private static List<string> CreateBuildArguments(BuildStep step, IReadOnlyList<string> tags)
     {
         List<string> arguments = ["build", "--platform", step.Platform];
 
@@ -317,101 +414,14 @@ internal sealed class DockerImageBuilder(
 
         arguments.AddRange(["-f", step.DockerfileFilePath]);
 
-        foreach ((string key, string value) in step.BuildArgs)
+        foreach ((string key, string value) in step.EffectiveBuildArgs)
         {
             arguments.AddRange(["--build-arg", $"{key}={value}"]);
         }
 
-        if (buildKitPushOptions is not null)
-        {
-            arguments.Add("--push");
-            // Force BuildKit to resolve base images from the registry rather than the local daemon.
-            // On classic overlay2 daemons, resolving locally records the local image config ID in
-            // provenance materials instead of the pushed registry manifest digest.
-            arguments.Add("--pull");
-
-            // Redirect canonical FROM references to the newly pushed target image pinned by digest
-            // so Dockerfiles can keep canonical FROM lines while BuildKit records real registry digests.
-            foreach (ParentImageRedirect redirect in buildKitPushOptions.ParentRedirects)
-            {
-                string contextKey = FormatBuildKitContextKey(redirect.CanonicalReference);
-                arguments.AddRange(["--build-context", $"{contextKey}=docker-image://{redirect.TargetReference}@{redirect.Digest}"]);
-            }
-        }
-
         arguments.AddRange(step.DockerBuildOptions);
-
-        // Pass --metadata-file after user-supplied dockerBuildOptions so caller flags cannot override it.
-        if (buildKitPushOptions is not null)
-        {
-            arguments.AddRange(["--metadata-file", buildKitPushOptions.MetadataFilePath]);
-        }
-
         arguments.Add(step.BuildContextDirectoryPath);
         return arguments;
-    }
-
-    // Matches BuildKit's NamedContext lookup key, which drops a trailing ":latest":
-    // https://github.com/moby/buildkit/blob/7a3662fb17d4219d488a992da735e18bd20692f6/frontend/dockerui/config.go#L487
-    private static string FormatBuildKitContextKey(string imageReference) =>
-        ImageName.ParseNormalized(imageReference).ToFamiliarString().TrimEndString(":latest");
-
-    private async Task<BuildKitBuildMetadata> ReadBuildMetadataFileAsync(
-        PlatformKey platformKey,
-        string metadataFilePath,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            string metadataJson = File.ReadAllText(metadataFilePath);
-            return BuildMetadataParser.Parse(metadataJson);
-        }
-        catch (FileNotFoundException ex)
-        {
-            string versionSummary = await GetDockerVersionSummaryAsync(cancellationToken);
-            throw new InvalidOperationException(
-                $"BuildKit did not write metadata file '{metadataFilePath}' for platform '{platformKey}'."
-                + $" Docker versions: {versionSummary}.",
-                ex);
-        }
-        catch (InvalidDataException ex)
-        {
-            string versionSummary = await GetDockerVersionSummaryAsync(cancellationToken);
-            throw new InvalidOperationException(
-                $"Failed to read BuildKit metadata for platform '{platformKey}': {ex.Message}"
-                + $" Docker versions: {versionSummary}.",
-                ex);
-        }
-    }
-
-    private async Task<string> GetDockerVersionSummaryAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            ProcessTextOutput dockerVersionOutput = await RunDockerProcessAsync(
-                arguments: ["version", "--format", "client={{.Client.Version}}, server={{.Server.Version}}"],
-                environment: null,
-                logLevel: LogLevel.Debug,
-                cancellationToken: cancellationToken);
-            string dockerVersion = dockerVersionOutput.ExitStatus.ExitCode == 0
-                ? dockerVersionOutput.StandardOutput.Trim()
-                : "unknown";
-
-            ProcessTextOutput buildxVersionOutput = await RunDockerProcessAsync(
-                arguments: ["buildx", "version"],
-                environment: null,
-                logLevel: LogLevel.Debug,
-                cancellationToken: cancellationToken);
-            string buildxVersion = buildxVersionOutput.ExitStatus.ExitCode == 0
-                ? buildxVersionOutput.StandardOutput.Trim()
-                : "unknown";
-
-            return $"{dockerVersion}, buildx={buildxVersion}";
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            return "unavailable";
-        }
     }
 
     private async Task RunDockerCheckedAsync(
@@ -451,28 +461,6 @@ internal sealed class DockerImageBuilder(
             environment: environment,
             onOutputLine: line => Console.WriteLine(line.Content),
             cancellationToken: cancellationToken);
-    }
-
-    private static IReadOnlyList<BaseImage> RewriteRedirectedBaseImages(
-        IReadOnlyList<BaseImage> observedBaseImages,
-        IReadOnlyList<ParentImageRedirect> parentRedirects)
-    {
-        if (parentRedirects.Count == 0)
-        {
-            return observedBaseImages;
-        }
-
-        Dictionary<string, string> targetToCanonical = [with(StringComparer.Ordinal)];
-        foreach (ParentImageRedirect redirect in parentRedirects)
-        {
-            targetToCanonical[redirect.TargetReference] = redirect.CanonicalReference;
-        }
-
-        return observedBaseImages
-            .Select(baseImage => targetToCanonical.TryGetValue(baseImage.Reference, out string? canonicalReference)
-                ? baseImage with { Reference = canonicalReference }
-                : baseImage)
-            .ToArray();
     }
 
     private static ImageManifest CreatePushedManifest(

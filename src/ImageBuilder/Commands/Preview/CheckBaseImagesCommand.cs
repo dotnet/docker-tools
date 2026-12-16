@@ -10,7 +10,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading.Tasks;
-using Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
@@ -233,10 +232,7 @@ internal sealed class CheckBaseImagesCommand(
 
             if (imageInfo is null)
             {
-                string reason = DockerImageBuilder.SupportsBuildKit(platformEntry.ImagePlatform)
-                    ? "missing metadata"
-                    : "no metadata (classic builder)";
-                return new BaseImageCheckResult(BaseImageStatus.Unknown, reason);
+                return new BaseImageCheckResult(BaseImageStatus.Unknown, "missing metadata");
             }
 
             foreach (BaseImage baseImage in imageInfo.BaseImages)

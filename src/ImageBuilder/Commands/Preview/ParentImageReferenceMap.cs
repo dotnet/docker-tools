@@ -8,14 +8,9 @@ using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-internal readonly record struct ParentImageRedirect(
-    string CanonicalReference,
-    string TargetReference,
-    string Digest);
-
 /// <summary>
-/// Maps DependsOn parent image references between their Docker-normalized canonical manifest
-/// reference (using docker.io when the manifest omits a registry) and their normalized reference
+/// Maps DependsOn parent image references from their Docker-normalized canonical manifest
+/// reference (using docker.io when the manifest omits a registry) to their normalized reference
 /// in the target registry/repo-prefix.
 /// </summary>
 internal sealed class ParentImageReferenceMap(
@@ -25,34 +20,6 @@ internal sealed class ParentImageReferenceMap(
     private readonly record struct ParentReferencePair(
         string CanonicalReference,
         string TargetReference);
-
-    public IReadOnlyList<ParentImageRedirect> GetBuiltParentRedirects(
-        PlatformKey platformKey,
-        IReadOnlyDictionary<PlatformKey, string> pushedDigests)
-    {
-        List<ParentImageRedirect> redirects = [];
-        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
-        {
-            // Parents not built in this run are left unredirected so partial builds pull them from
-            // their canonical reference rather than failing against an empty per-build repo prefix.
-            if (!pushedDigests.TryGetValue(dependencyKey, out string? pushedDigest))
-            {
-                continue;
-            }
-
-            foreach (ParentReferencePair pair in GetParentReferencePairs(dependencyKey))
-            {
-                // Always include built parents even when target == canonical so DockerImageBuilder
-                // pins by digest instead of hitting a stale local cache or tag race.
-                redirects.Add(new ParentImageRedirect(
-                    CanonicalReference: pair.CanonicalReference,
-                    TargetReference: pair.TargetReference,
-                    Digest: pushedDigest));
-            }
-        }
-
-        return redirects;
-    }
 
     // Translates a recorded canonical parent reference to the target registry/repo-prefix.
     // External base images (not DependsOn parents) pass through unchanged.

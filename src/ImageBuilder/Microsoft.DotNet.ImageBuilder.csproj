@@ -49,6 +49,7 @@
     <PackageReference Include="System.Formats.Cbor" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" />
     <PackageReference Include="System.Threading.RateLimiting" />
+    <PackageReference Include="Valleysoft.DockerfileModel" />
     <PackageReference Include="YamlDotNet" />
 
     <!-- Resolve diamond dependency: Microsoft.TeamFoundationServer.Client transitively requires >= 8.0.0 -->

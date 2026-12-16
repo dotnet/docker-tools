@@ -67,9 +67,31 @@ extends:
             path: $(Build.ArtifactStagingDirectory)/imagebuilder
             artifact: imagebuilder
 
+      - job: MirrorBaseImages
+        displayName: Mirror base images
+        steps:
+        - task: AzureCLI@2
+          displayName: Import alpine:3.25 into internal mirror
+          inputs:
+            azureSubscription: $(build-test.serviceConnectionName)
+            scriptType: pscore
+            scriptLocation: inlineScript
+            inlineScript: |
+              $ErrorActionPreference = 'Stop'
+              $acrName = "$(acr-staging-test.server)" -replace '\.azurecr\.io$', ''
+              az acr import `
+                --name $acrName `
+                --subscription "$(testSubscription)" `
+                --resource-group "$(testResourceGroup)" `
+                --source docker.io/library/alpine:3.25 `
+                --image mirror/library/alpine:3.25 `
+                --force
+
       - job: Build
         displayName: Build
-        dependsOn: Bootstrap
+        dependsOn:
+        - Bootstrap
+        - MirrorBaseImages
         strategy:
           matrix:
             Linux_Amd64:
@@ -128,6 +150,9 @@ extends:
               --push `
               --registry-override "$(acr-staging-test.server)" `
               --repo-prefix "build-staging/$(Build.BuildId)/" `
+              --build-arg "PUBLISH_REGISTRY=$(acr-staging-test.server)" `
+              --build-arg "REPO_PREFIX=build-staging/$(Build.BuildId)/" `
+              --build-arg "MIRROR_REGISTRY=$(acr-staging-test.server)/mirror/" `
               --output "$(Build.ArtifactStagingDirectory)/image-artifact-details-$(System.JobName).json"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           displayName: Build and push Tree images

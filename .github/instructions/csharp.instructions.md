@@ -18,8 +18,8 @@ This doesn't mean DRY or zero duplication - what it does mean is:
 
 - Never use the null-forgiving operator.
 - Do not nest ternary expressions.
-- Keep complex expressions out of `for` and `foreach` declarations.
-  Consider assigning collections to a local variable with a descriptive name instead.
+- Keep complex expressions out of `if`, `while`, `for` and `foreach` declarations.
+  Consider assigning value to a local variable with a descriptive name instead.
 - Do not overly nest method and constructor calls.
 - Accept and pass `CancellationToken`s through all async methods.
 

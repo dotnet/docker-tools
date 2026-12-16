@@ -107,29 +107,11 @@ internal sealed class ImagePublisher(
 
     private Task<Result<StagedImageIndex[], PublishError[]>> CreateImageIndexesInStagingAsync(
         PendingImageIndex[] pendingImageIndexes,
-        CancellationToken cancellationToken)
-    {
-        IEnumerable<IGrouping<string, PendingImageIndex>> pendingIndexesByRegistry =
-            pendingImageIndexes.GroupBy(pendingImageIndex => pendingImageIndex.Staging.Registry);
-
-        // Registries (typically one) run one at a time so each Docker login session is scoped cleanly.
-        return pendingIndexesByRegistry
-            .TraverseInParallelAsync(CreateImageIndexesInRegistryAsync, maxDegreeOfParallelism: 1, cancellationToken)
-            .MapAsync(stagedIndexesByRegistry => stagedIndexesByRegistry.SelectMany(stagedIndexes => stagedIndexes).ToArray())
-            .MapErrorAsync(errorsByRegistry => errorsByRegistry.SelectMany(errors => errors).ToArray());
-    }
-
-    private async Task<Result<StagedImageIndex[], PublishError[]>> CreateImageIndexesInRegistryAsync(
-        IGrouping<string, PendingImageIndex> registryGroup,
-        CancellationToken cancellationToken)
-    {
-        await using IAsyncDisposable _ = await dockerCli.LoginAsync(registryGroup.Key, cancellationToken);
-
-        return await registryGroup.TraverseInParallelAsync(
-            CreateImageIndexInStagingAsync,
-            MaxDegreeOfParallelism,
-            cancellationToken);
-    }
+        CancellationToken cancellationToken) =>
+            pendingImageIndexes.TraverseInParallelAsync(
+                CreateImageIndexInStagingAsync,
+                MaxDegreeOfParallelism,
+                cancellationToken);
 
     private async Task<Result<StagedImageIndex, PublishError>> CreateImageIndexInStagingAsync(
         PendingImageIndex pendingImageIndex,

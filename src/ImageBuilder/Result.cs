@@ -47,6 +47,24 @@ internal static class ResultExtensions
             };
     }
 
+    extension<T1, TError>(Result<T1, TError[]> first)
+        where T1 : notnull
+        where TError : notnull
+    {
+        // Combines two independent Results, accumulating errors from both when either fails.
+        public Result<TResult, TError[]> Combine<T2, TResult>(
+            Result<T2, TError[]> second,
+            Func<T1, T2, TResult> combine)
+            where T2 : notnull
+            where TResult : notnull => (first, second) switch
+            {
+                (T1 value1, T2 value2) => combine(value1, value2),
+                (TError[] errors1, TError[] errors2) => errors1.Concat(errors2).ToArray(),
+                (TError[] errors1, _) => errors1,
+                (_, TError[] errors2) => errors2,
+            };
+    }
+
     extension<T>(IEnumerable<T> items)
     {
         // Maps every item to a Result in parallel and combines them.

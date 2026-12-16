@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Valleysoft.DockerfileModel;
 using Valleysoft.DockerfileModel.Tokens;
@@ -13,22 +12,20 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 internal readonly record struct DockerfileBaseImage(
     string CanonicalReference,
     string BuildReference,
-    string Platform);
+    string Platform)
+{
+    public bool IsRedirected => CanonicalReference != BuildReference;
+}
 
 internal static class DockerfileBaseImageParser
 {
-    public static IReadOnlyList<DockerfileBaseImage> Parse(
+    public static Result<DockerfileBaseImage[], string[]> Parse(
         string dockerfileContent,
         string targetPlatform,
         IReadOnlyDictionary<string, string> manifestBuildArgs,
         IReadOnlyDictionary<string, string> cliBuildArgOverrides,
         string? buildPlatform = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(dockerfileContent);
-        ArgumentException.ThrowIfNullOrWhiteSpace(targetPlatform);
-        ArgumentNullException.ThrowIfNull(manifestBuildArgs);
-        ArgumentNullException.ThrowIfNull(cliBuildArgOverrides);
-
         Dockerfile dockerfile = Dockerfile.Parse(dockerfileContent);
 
         Dictionary<string, string?> canonicalArgs = CreateArgOverrides(
@@ -43,11 +40,24 @@ internal static class DockerfileBaseImageParser
             manifestBuildArgs: manifestBuildArgs,
             cliBuildArgOverrides: cliBuildArgOverrides);
 
-        DockerfileAnalysis buildAnalysis = dockerfile.Analyze(buildArgs);
-        ValidateAnalysis(buildAnalysis);
+        return AnalyzeReferences(dockerfile, buildArgs)
+            .Combine(AnalyzeReferences(dockerfile, canonicalArgs),
+                (buildAnalysis, canonicalAnalysis) => ExtractBaseImages(
+                    dockerfile: dockerfile,
+                    buildAnalysis: buildAnalysis,
+                    canonicalAnalysis: canonicalAnalysis,
+                    buildArgs: buildArgs,
+                    targetPlatform: targetPlatform))
+            .MapError(errors => errors.Distinct().ToArray());
+    }
 
-        DockerfileAnalysis canonicalAnalysis = dockerfile.Analyze(canonicalArgs);
-
+    private static DockerfileBaseImage[] ExtractBaseImages(
+        Dockerfile dockerfile,
+        DockerfileAnalysis buildAnalysis,
+        DockerfileAnalysis canonicalAnalysis,
+        Dictionary<string, string?> buildArgs,
+        string targetPlatform)
+    {
         Dictionary<(Instruction Instruction, Token OperandToken), string> canonicalReferences = [];
         foreach (DockerfileReference canonicalReference in canonicalAnalysis.ExternalImages)
         {
@@ -91,7 +101,7 @@ internal static class DockerfileBaseImageParser
             }
         }
 
-        return baseImages;
+        return baseImages.ToArray();
     }
 
     private static Dictionary<string, string?> CreateArgOverrides(
@@ -100,7 +110,7 @@ internal static class DockerfileBaseImageParser
         IReadOnlyDictionary<string, string> manifestBuildArgs,
         IReadOnlyDictionary<string, string>? cliBuildArgOverrides)
     {
-        Dictionary<string, string?> overrides = [with(StringComparer.Ordinal)];
+        Dictionary<string, string?> overrides = [];
 
         AddPlatformArgs(overrides, prefix: "TARGET", platform: targetPlatform);
 
@@ -125,6 +135,13 @@ internal static class DockerfileBaseImageParser
         return overrides;
     }
 
+    // Populates the 8 predefined global-scope platform ARGs documented by Docker/BuildKit:
+    // https://docs.docker.com/reference/dockerfile/#automatic-platform-args-in-the-global-scope
+    //
+    // Expected formatting examples:
+    //   platform = "linux/amd64",   prefix = "TARGET" -> TARGETPLATFORM="linux/amd64",   TARGETOS="linux",   TARGETARCH="amd64", TARGETVARIANT=""
+    //   platform = "linux/arm/v7",  prefix = "TARGET" -> TARGETPLATFORM="linux/arm/v7",  TARGETOS="linux",   TARGETARCH="arm",   TARGETVARIANT="v7"
+    //   platform = "windows/amd64", prefix = "BUILD"  -> BUILDPLATFORM="windows/amd64",  BUILDOS="windows",  BUILDARCH="amd64",  BUILDVARIANT=""
     private static void AddPlatformArgs(
         Dictionary<string, string?> overrides,
         string prefix,
@@ -132,6 +149,7 @@ internal static class DockerfileBaseImageParser
     {
         string[] platformParts = platform.Split('/', StringSplitOptions.RemoveEmptyEntries);
         overrides[$"{prefix}PLATFORM"] = platform;
+
         if (platformParts.Length > 0)
         {
             overrides[$"{prefix}OS"] = platformParts[0];
@@ -145,38 +163,38 @@ internal static class DockerfileBaseImageParser
         overrides[$"{prefix}VARIANT"] = platformParts.Length > 2 ? platformParts[2] : string.Empty;
     }
 
-    private static void ValidateAnalysis(DockerfileAnalysis analysis)
+    private static Result<DockerfileAnalysis, string[]> AnalyzeReferences(
+        Dockerfile dockerfile,
+        Dictionary<string, string?> argOverrides)
     {
+        DockerfileAnalysis analysis = dockerfile.Analyze(argOverrides);
         List<string> errors = [];
 
         foreach (DockerfileReference unresolvedReference in analysis.UnresolvedReferences)
         {
-            string diagnosticDetails = FormatDiagnostics(unresolvedReference.Diagnostics);
-            errors.Add(string.IsNullOrEmpty(diagnosticDetails)
-                ? $"Unresolved base image reference '{unresolvedReference.OriginalText}'."
-                : $"Unresolved base image reference '{unresolvedReference.OriginalText}': {diagnosticDetails}");
+            errors.Add(FormatReferenceError(kind: "Unresolved", reference: unresolvedReference));
         }
 
         foreach (DockerfileReference reference in analysis.References)
         {
             if (reference.Classification == DockerfileReferenceClassification.Invalid)
             {
-                string diagnosticDetails = FormatDiagnostics(reference.Diagnostics);
-                errors.Add(string.IsNullOrEmpty(diagnosticDetails)
-                    ? $"Invalid base image reference '{reference.OriginalText}'."
-                    : $"Invalid base image reference '{reference.OriginalText}': {diagnosticDetails}");
+                errors.Add(FormatReferenceError(kind: "Invalid", reference: reference));
             }
         }
 
-        if (errors.Count > 0)
-        {
-            throw new InvalidDataException(
-                $"Failed to analyze Dockerfile base images:{Environment.NewLine}{string.Join(Environment.NewLine, errors)}");
-        }
+        return errors.Count > 0
+            ? errors.ToArray()
+            : analysis;
     }
 
-    private static string FormatDiagnostics(IReadOnlyList<AnalysisDiagnostic> diagnostics) =>
-        string.Join("; ", diagnostics.Select(diagnostic => diagnostic.Message));
+    private static string FormatReferenceError(string kind, DockerfileReference reference)
+    {
+        string diagnosticDetails = string.Join("; ", reference.Diagnostics.Select(diagnostic => diagnostic.Message));
+        return string.IsNullOrEmpty(diagnosticDetails)
+            ? $"{kind} base image reference '{reference.OriginalText}'."
+            : $"{kind} base image reference '{reference.OriginalText}': {diagnosticDetails}";
+    }
 
     private static string GetPullPlatform(
         Dockerfile dockerfile,
@@ -191,24 +209,21 @@ internal static class DockerfileBaseImageParser
         }
 
         Dictionary<string, string?> globalVariables = CreateGlobalVariables(dockerfile, buildArgs);
-        string? resolvedPlatform = fromInstruction.PlatformToken.ResolveVariables(
+        string? expandedPlatform = fromInstruction.PlatformToken.ResolveVariables(
             dockerfile.EscapeChar,
             globalVariables,
             new ResolutionOptions { RemoveEscapeCharacters = true });
 
-        if (string.IsNullOrWhiteSpace(resolvedPlatform))
-        {
-            return defaultPlatform;
-        }
-
-        return resolvedPlatform;
+        return string.IsNullOrWhiteSpace(expandedPlatform)
+            ? defaultPlatform
+            : expandedPlatform;
     }
 
     private static Dictionary<string, string?> CreateGlobalVariables(
         Dockerfile dockerfile,
         Dictionary<string, string?> buildArgs)
     {
-        Dictionary<string, string?> variables = [with(StringComparer.Ordinal)];
+        Dictionary<string, string?> variables = [];
 
         foreach (DockerfileConstruct construct in dockerfile.Items)
         {

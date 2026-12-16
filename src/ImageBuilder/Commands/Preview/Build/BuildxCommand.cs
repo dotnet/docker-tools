@@ -58,7 +58,7 @@ internal sealed class BuildxCommand(
             noCache: options.NoCache,
             dockerBuildOptions: options.DockerBuildOptions,
             registryTarget: registryTarget,
-            push: options.Push,
+            pushTarget: options.Push ? registryTarget : null,
             cancellationToken: cancellationToken);
 
         if (!string.IsNullOrWhiteSpace(options.OutputFilePath))

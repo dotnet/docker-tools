@@ -27,7 +27,13 @@ public static class ImageArtifactDetailsSerializer
 
     public static string Serialize(ImageArtifactDetails details) => JsonSerializer.Serialize(details, JsonOptions);
 
-    public static string[] FindJsonFiles(string directoryPath)
+    /// <summary>
+    /// Loads every image artifact details JSON file under <paramref name="directoryPath"/> and merges them.
+    /// </summary>
+    public static ImageArtifactDetails LoadAndMerge(string directoryPath) =>
+        ImageArtifactDetails.Merge(FindJsonFiles(directoryPath).Select(Load));
+
+    private static string[] FindJsonFiles(string directoryPath)
     {
         string fullDirectoryPath = Path.GetFullPath(directoryPath);
         string[] jsonFilePaths = Directory

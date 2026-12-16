@@ -54,6 +54,22 @@ public record ImageName
         return imageName;
     }
 
+    /// <summary>
+    /// Formats the image name the way Docker displays it, without the Docker Hub registry or "library/" prefix.
+    /// </summary>
+    public string ToFamiliarString()
+    {
+        if (Registry != DockerHelper.DockerHubRegistry)
+        {
+            return ToString();
+        }
+
+        // Docker hides "library/" only for single-segment repos: "library/ubuntu" but not "library/foo/bar".
+        string unprefixedRepo = Repo.TrimStartString(LibraryRepoPrefix);
+        string familiarRepo = unprefixedRepo.Contains('/') ? Repo : unprefixedRepo;
+        return new ImageName(registry: null, repo: familiarRepo, tag: Tag, digest: Digest).ToString();
+    }
+
     public static string Normalize(string imageReference) => ParseNormalized(imageReference).ToString();
 
     public static ImageName ParseNormalized(string imageReference)
@@ -91,7 +107,9 @@ public record ImageName
     /// Parses an image name into its constituent parts.
     /// </summary>
     /// <param name="imageName">The image name to parse.</param>
-    /// <param name="autoResolveImpliedNames">Whether to resolve implied parts of the image name like repo and registry (for Docker Hub images).</param>
+    /// <param name="autoResolveImpliedNames">
+    /// Whether to resolve implied parts of the image name like repo and registry (for Docker Hub images).
+    /// </param>
     public static ImageName Parse(string imageName, bool autoResolveImpliedNames = false)
     {
         string? registry = null;

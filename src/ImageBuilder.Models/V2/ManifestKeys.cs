@@ -58,15 +58,6 @@ public readonly record struct PlatformKey(string Repo, string Image, string Plat
     }
 }
 
-public readonly union ArtifactKey(PlatformKey, ImageKey)
-{
-    public override string ToString() => this switch
-    {
-        PlatformKey key => key.ToString(),
-        ImageKey key => key.ToString(),
-    };
-}
-
 internal static partial class KeyPatterns
 {
     public const string Separator = "__";

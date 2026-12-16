@@ -19,12 +19,6 @@ internal static class ResultExtensions
         where T : notnull
         where TError : notnull
     {
-        public TResult Match<TResult>(Func<T, TResult> onValue, Func<TError, TResult> onError) => result switch
-        {
-            T value => onValue(value),
-            TError error => onError(error),
-        };
-
         public Task<Result<TNext, TError>> BindAsync<TNext>(Func<T, Task<Result<TNext, TError>>> next)
             where TNext : notnull => result switch
             {

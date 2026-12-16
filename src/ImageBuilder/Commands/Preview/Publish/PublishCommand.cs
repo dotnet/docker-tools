@@ -1,7 +1,6 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Collections.Generic;
 using System.CommandLine;
 using System.IO;
 using System.Threading.Tasks;
@@ -30,7 +29,7 @@ internal sealed class PublishCommand(
             ?? throw new ImageBuilderConfigurationException("No target registry is set."
                 + $" Specify {PublishOptions.RegistryOverrideOption.Name} or set 'registry' in the manifest.");
 
-        ImageArtifactDetails stagedArtifacts = LoadAndMergeStagedArtifacts(options.InputDirectoryPath);
+        ImageArtifactDetails stagedArtifacts = ImageArtifactDetailsSerializer.LoadAndMerge(options.InputDirectoryPath);
         RegistryTarget destination = new(registry: destinationRegistry, repoPrefix: options.RepoPrefix);
 
         Result<ImageArtifactDetails, PublishError[]> publishResult = await imagePublisher.PublishAsync(
@@ -39,9 +38,11 @@ internal sealed class PublishCommand(
             destination: destination,
             cancellationToken: cancellationToken);
 
-        return publishResult.Match(
-            onValue: publishedArtifacts => WriteOutput(publishedArtifacts, options.OutputFilePath),
-            onError: ReportFailure);
+        return publishResult switch
+        {
+            ImageArtifactDetails publishedArtifacts => WriteOutput(publishedArtifacts, options.OutputFilePath),
+            PublishError[] errors => ReportFailure(errors),
+        };
     }
 
     private int WriteOutput(ImageArtifactDetails publishedArtifacts, string? outputFilePath)
@@ -64,19 +65,5 @@ internal sealed class PublishCommand(
 
         logger.LogError("Publish failed with {ErrorCount} error(s).", errors.Length);
         return 1;
-    }
-
-    private ImageArtifactDetails LoadAndMergeStagedArtifacts(string inputDirectoryPath)
-    {
-        string[] inputFilePaths = ImageArtifactDetailsSerializer.FindJsonFiles(inputDirectoryPath);
-
-        List<ImageArtifactDetails> artifactDetails = [];
-        foreach (string inputFilePath in inputFilePaths)
-        {
-            artifactDetails.Add(ImageArtifactDetailsSerializer.Load(inputFilePath));
-            logger.LogInformation("Loaded image artifact details from {Path}", inputFilePath);
-        }
-
-        return ImageArtifactDetails.Merge(artifactDetails);
     }
 }

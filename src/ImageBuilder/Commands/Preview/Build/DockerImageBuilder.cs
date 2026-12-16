@@ -22,8 +22,6 @@ internal sealed class DockerImageBuilder(
     ImageInfoMetadataService imageInfoMetadataService,
     ILogger<DockerImageBuilder> logger)
 {
-    private const string LibraryRepoPrefix = "library/";
-
     private sealed record BuildStep(
         PlatformKey Key,
         Repo Repo,
@@ -32,7 +30,9 @@ internal sealed class DockerImageBuilder(
         string DockerfileFilePath,
         string BuildContextDirectoryPath,
         IReadOnlyList<ImageReference> ImageReferences,
-        IReadOnlyDictionary<string, string> BuildArgs);
+        IReadOnlyDictionary<string, string> BuildArgs,
+        bool NoCache,
+        IReadOnlyList<string> DockerBuildOptions);
 
     private sealed record BuildKitPushOptions(
         IReadOnlyList<ParentImageRedirect> ParentRedirects,
@@ -63,37 +63,31 @@ internal sealed class DockerImageBuilder(
         RegistryTarget? pushTarget,
         CancellationToken cancellationToken)
     {
-        List<BuildStep> buildSteps = CreateBuildSteps(manifestFile, dependencyGraph, orderedPlatformKeys, buildArgOverrides);
+        List<BuildStep> buildSteps = CreateBuildSteps(
+            manifestFile,
+            dependencyGraph,
+            orderedPlatformKeys,
+            buildArgOverrides,
+            noCache,
+            dockerBuildOptions);
 
         if (pushTarget is null)
         {
-            return await BuildLocalImagesAsync(buildSteps, noCache, dockerBuildOptions, cancellationToken);
+            return await BuildLocalImagesAsync(buildSteps, cancellationToken);
         }
 
         EnsureAllPlatformsHaveTags(buildSteps);
-        return await BuildAndPushImagesAsync(
-            dependencyGraph,
-            buildSteps,
-            pushTarget,
-            noCache,
-            dockerBuildOptions,
-            cancellationToken);
+        return await BuildAndPushImagesAsync(dependencyGraph, buildSteps, pushTarget, cancellationToken);
     }
 
     private async Task<Dictionary<PlatformKey, ImageManifest>> BuildLocalImagesAsync(
         IReadOnlyList<BuildStep> buildSteps,
-        bool noCache,
-        IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
     {
         Dictionary<PlatformKey, ImageManifest> builtManifests = [];
         foreach (BuildStep buildStep in buildSteps)
         {
-            builtManifests[buildStep.Key] = await BuildLocalImageAsync(
-                buildStep,
-                noCache,
-                dockerBuildOptions,
-                cancellationToken);
+            builtManifests[buildStep.Key] = await BuildLocalImageAsync(buildStep, cancellationToken);
         }
 
         return builtManifests;
@@ -103,8 +97,6 @@ internal sealed class DockerImageBuilder(
         DependencyGraph dependencyGraph,
         IReadOnlyList<BuildStep> buildSteps,
         RegistryTarget pushTarget,
-        bool noCache,
-        IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
     {
         ParentImageReferenceMap parentReferenceMap = new(dependencyGraph, pushTarget);
@@ -117,19 +109,8 @@ internal sealed class DockerImageBuilder(
                 parentReferenceMap.GetBuiltParentRedirects(buildStep.Key, pushedDigests);
 
             (ImageManifest imageManifest, string digest) = buildStep.SupportsBuildKit
-                ? await BuildAndPushLinuxAsync(
-                    buildStep,
-                    pushTarget,
-                    parentRedirects,
-                    noCache,
-                    dockerBuildOptions,
-                    cancellationToken)
-                : await BuildAndPushClassicAsync(
-                    buildStep,
-                    pushTarget,
-                    noCache,
-                    dockerBuildOptions,
-                    cancellationToken);
+                ? await BuildAndPushLinuxAsync(buildStep, pushTarget, parentRedirects, cancellationToken)
+                : await BuildAndPushClassicAsync(buildStep, pushTarget, cancellationToken);
 
             builtManifests[buildStep.Key] = imageManifest;
             pushedDigests[buildStep.Key] = digest;
@@ -138,17 +119,11 @@ internal sealed class DockerImageBuilder(
         return builtManifests;
     }
 
-    private async Task<ImageManifest> BuildLocalImageAsync(
-        BuildStep step,
-        bool noCache,
-        IReadOnlyList<string> dockerBuildOptions,
-        CancellationToken cancellationToken)
+    private async Task<ImageManifest> BuildLocalImageAsync(BuildStep step, CancellationToken cancellationToken)
     {
         List<string> arguments = CreateBuildArguments(
             step,
             tags: step.ImageReferences.Select(reference => reference.ToString()).ToArray(),
-            noCache: noCache,
-            dockerBuildOptions: dockerBuildOptions,
             buildKitPushOptions: null);
 
         await RunDockerCheckedAsync(
@@ -168,8 +143,6 @@ internal sealed class DockerImageBuilder(
         BuildStep step,
         RegistryTarget pushTarget,
         IReadOnlyList<ParentImageRedirect> parentRedirects,
-        bool noCache,
-        IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
     {
         RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(step.Repo);
@@ -181,8 +154,6 @@ internal sealed class DockerImageBuilder(
         List<string> arguments = CreateBuildArguments(
             step,
             tags: targetTags,
-            noCache: noCache,
-            dockerBuildOptions: dockerBuildOptions,
             buildKitPushOptions: new BuildKitPushOptions(parentRedirects, metadataFilePath));
 
         try
@@ -193,7 +164,7 @@ internal sealed class DockerImageBuilder(
                 logLevel: LogLevel.Information,
                 cancellationToken: cancellationToken);
 
-            ParsedBuildMetadata metadata = await ReadBuildMetadataFileAsync(
+            BuildKitBuildMetadata metadata = await ReadBuildMetadataFileAsync(
                 step.Key,
                 metadataFilePath,
                 cancellationToken);
@@ -227,14 +198,12 @@ internal sealed class DockerImageBuilder(
     private async Task<(ImageManifest Manifest, string Digest)> BuildAndPushClassicAsync(
         BuildStep step,
         RegistryTarget pushTarget,
-        bool noCache,
-        IReadOnlyList<string> dockerBuildOptions,
         CancellationToken cancellationToken)
     {
         // Windows uses the classic Docker builder, which does not support BuildKit flags
         // (--push, --build-context, --metadata-file). Build locally with canonical manifest
         // tags so downstream FROM lines resolve from the local daemon, then tag and push.
-        await BuildLocalImageAsync(step, noCache, dockerBuildOptions, cancellationToken);
+        await BuildLocalImageAsync(step, cancellationToken);
 
         RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(step.Repo);
 
@@ -268,7 +237,9 @@ internal sealed class DockerImageBuilder(
         ManifestFile manifestFile,
         DependencyGraph dependencyGraph,
         IReadOnlyList<PlatformKey> orderedPlatformKeys,
-        IReadOnlyDictionary<string, string> buildArgOverrides)
+        IReadOnlyDictionary<string, string> buildArgOverrides,
+        bool noCache,
+        IReadOnlyList<string> dockerBuildOptions)
     {
         List<BuildStep> buildSteps = [];
         List<string> missingDockerfilePaths = [];
@@ -293,7 +264,9 @@ internal sealed class DockerImageBuilder(
                 DockerfileFilePath: dockerfileFilePath,
                 BuildContextDirectoryPath: buildContextDirectoryPath,
                 ImageReferences: [.. platformEntry.GetPlatformReferences()],
-                BuildArgs: platformEntry.ImagePlatform.BuildArgs.WithOverrides(buildArgOverrides)));
+                BuildArgs: platformEntry.ImagePlatform.BuildArgs.WithOverrides(buildArgOverrides),
+                NoCache: noCache,
+                DockerBuildOptions: dockerBuildOptions));
         }
 
         if (missingDockerfilePaths.Count > 0)
@@ -328,13 +301,11 @@ internal sealed class DockerImageBuilder(
     private static List<string> CreateBuildArguments(
         BuildStep step,
         IReadOnlyList<string> tags,
-        bool noCache,
-        IReadOnlyList<string> dockerBuildOptions,
         BuildKitPushOptions? buildKitPushOptions)
     {
         List<string> arguments = ["build", "--platform", step.Platform];
 
-        if (noCache)
+        if (step.NoCache)
         {
             arguments.Add("--no-cache");
         }
@@ -368,7 +339,7 @@ internal sealed class DockerImageBuilder(
             }
         }
 
-        arguments.AddRange(dockerBuildOptions);
+        arguments.AddRange(step.DockerBuildOptions);
 
         // Pass --metadata-file after user-supplied dockerBuildOptions so caller flags cannot override it.
         if (buildKitPushOptions is not null)
@@ -380,41 +351,12 @@ internal sealed class DockerImageBuilder(
         return arguments;
     }
 
-    // Matches BuildKit's NamedContext lookup key:
-    // strings.TrimSuffix(reference.FamiliarString(ParseNormalizedNamed(from)), ":latest")
-    private static string FormatBuildKitContextKey(string imageReference)
-    {
-        ImageName normalized = ImageName.ParseNormalized(imageReference);
+    // Matches BuildKit's NamedContext lookup key, which drops a trailing ":latest":
+    // https://github.com/moby/buildkit/blob/7a3662fb17d4219d488a992da735e18bd20692f6/frontend/dockerui/config.go#L487
+    private static string FormatBuildKitContextKey(string imageReference) =>
+        ImageName.ParseNormalized(imageReference).ToFamiliarString().TrimEndString(":latest");
 
-        string repositoryPart;
-        if (normalized.Registry == DockerHelper.DockerHubRegistry)
-        {
-            if (normalized.Repo.StartsWith(LibraryRepoPrefix, StringComparison.Ordinal))
-            {
-                string unprefixedRepo = normalized.Repo[LibraryRepoPrefix.Length..];
-                repositoryPart = unprefixedRepo.Contains('/') ? normalized.Repo : unprefixedRepo;
-            }
-            else
-            {
-                repositoryPart = normalized.Repo;
-            }
-        }
-        else
-        {
-            repositoryPart = $"{normalized.Registry}/{normalized.Repo}";
-        }
-
-        string tagSuffix = string.IsNullOrEmpty(normalized.Tag) || normalized.Tag == "latest"
-            ? string.Empty
-            : $":{normalized.Tag}";
-        string digestSuffix = string.IsNullOrEmpty(normalized.Digest)
-            ? string.Empty
-            : $"@{normalized.Digest}";
-
-        return $"{repositoryPart}{tagSuffix}{digestSuffix}";
-    }
-
-    private async Task<ParsedBuildMetadata> ReadBuildMetadataFileAsync(
+    private async Task<BuildKitBuildMetadata> ReadBuildMetadataFileAsync(
         PlatformKey platformKey,
         string metadataFilePath,
         CancellationToken cancellationToken)

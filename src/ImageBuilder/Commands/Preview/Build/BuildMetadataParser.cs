@@ -10,9 +10,7 @@ using System.Text.Json.Serialization;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
-internal sealed record ParsedBuildMetadata(
-    string ContainerImageDigest,
-    IReadOnlyList<BaseImage> BaseImages);
+internal sealed record BuildKitBuildMetadata(string ContainerImageDigest, IReadOnlyList<BaseImage> BaseImages);
 
 internal static class BuildMetadataParser
 {
@@ -39,19 +37,12 @@ internal static class BuildMetadataParser
         [property: JsonPropertyName("uri")] string? Uri,
         [property: JsonPropertyName("digest")] Dictionary<string, string>? Digest);
 
-    public static ParsedBuildMetadata Parse(string metadataJson)
+    public static BuildKitBuildMetadata Parse(string metadataJson)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(metadataJson);
 
-        BuildMetadataDocument? metadata;
-        try
-        {
-            metadata = JsonSerializer.Deserialize<BuildMetadataDocument>(metadataJson);
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidDataException("Failed to parse BuildKit metadata JSON.", ex);
-        }
+        BuildMetadataDocument metadata = JsonSerializer.Deserialize<BuildMetadataDocument>(metadataJson)
+            ?? throw new InvalidDataException("Failed to parse BuildKit metadata JSON.");
 
         BuildProvenance? provenance = metadata?.Provenance;
         if (provenance is null || string.IsNullOrWhiteSpace(provenance.BuildType))
@@ -102,7 +93,7 @@ internal static class BuildMetadataParser
             .Select(pair => new BaseImage(Reference: pair.Key, Digest: pair.Value))
             .ToArray();
 
-        return new ParsedBuildMetadata(
+        return new BuildKitBuildMetadata(
             ContainerImageDigest: metadata.ContainerImageDigest,
             BaseImages: baseImages);
     }

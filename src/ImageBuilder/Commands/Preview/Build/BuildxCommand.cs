@@ -29,8 +29,14 @@ internal sealed class BuildxCommand(
         ManifestFile manifestFile = ManifestSerializer.Load(options.ManifestFilePath);
         DependencyGraph dependencyGraph = manifestFile.Manifest.CreateDependencyGraph();
 
+        IReadOnlyList<PlatformKey> targetKeys = options.SelectedPlatformKeys switch
+        {
+            [] => await GetAllKeysThatCanBuildLocallyAsync(dependencyGraph, cancellationToken),
+            _ => options.SelectedPlatformKeys,
+        };
+
         IReadOnlyList<PlatformKey> orderedPlatformKeys =
-            await SelectOrderedPlatformKeysAsync(dependencyGraph, options, cancellationToken);
+            dependencyGraph.GetBuildOrder(targetKeys, options.IncludeDependencies);
 
         string? registry = RegistryTarget.GetRegistry(manifestFile.Manifest, options.RegistryOverride);
 
@@ -67,20 +73,6 @@ internal sealed class BuildxCommand(
             ImageArtifactDetails imageArtifactDetails = new() { Manifests = imageManifests };
             ImageArtifactDetailsSerializer.Save(imageArtifactDetails, options.OutputFilePath);
         }
-    }
-
-    private async Task<IReadOnlyList<PlatformKey>> SelectOrderedPlatformKeysAsync(
-        DependencyGraph graph,
-        BuildxOptions options,
-        CancellationToken cancellationToken)
-    {
-        IReadOnlyList<PlatformKey> targetKeys = options.SelectedPlatformKeys switch
-        {
-            [] => await GetAllKeysThatCanBuildLocallyAsync(graph, cancellationToken),
-            _ => options.SelectedPlatformKeys,
-        };
-
-        return graph.GetBuildOrder(targetKeys, options.IncludeDependencies);
     }
 
     private async Task<IReadOnlyList<PlatformKey>> GetAllKeysThatCanBuildLocallyAsync(

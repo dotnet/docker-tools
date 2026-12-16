@@ -1,10 +1,8 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using System.Collections.Generic;
 using System.CommandLine;
 using System.IO;
-using System.Linq;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
@@ -45,16 +43,7 @@ internal sealed class MergeCommand(TextWriter output) : ICommand
 
     private void Execute(string inputDirectoryPath, string outputFilePath)
     {
-        string[] inputFilePaths = ImageArtifactDetailsSerializer.FindJsonFiles(inputDirectoryPath);
-
-        _output.WriteLine("Merging files:");
-        foreach (string inputFilePath in inputFilePaths)
-        {
-            _output.WriteLine($"- {inputFilePath}");
-        }
-
-        IEnumerable<ImageArtifactDetails> artifactDetails = inputFilePaths.Select(ImageArtifactDetailsSerializer.Load);
-        ImageArtifactDetails mergedArtifactDetails = ImageArtifactDetails.Merge(artifactDetails);
+        ImageArtifactDetails mergedArtifactDetails = ImageArtifactDetailsSerializer.LoadAndMerge(inputDirectoryPath);
         FileInfo writtenFile = ImageArtifactDetailsSerializer.Save(mergedArtifactDetails, outputFilePath);
 
         _output.WriteLine($"Wrote {writtenFile.Length} bytes to {writtenFile.FullName}");

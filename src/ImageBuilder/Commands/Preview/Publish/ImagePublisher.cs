@@ -30,8 +30,6 @@ internal sealed class ImagePublisher(
 
     private interface IStagedArtifact
     {
-        ArtifactKey Key { get; }
-
         RepositoryLocation Source { get; }
 
         RepositoryLocation Destination { get; }
@@ -50,8 +48,6 @@ internal sealed class ImagePublisher(
         string Digest,
         string[] Tags) : IStagedArtifact
     {
-        ArtifactKey IStagedArtifact.Key => Key;
-
         public ImageManifest ToImageManifest() => new()
         {
             Registry = Destination.Registry,
@@ -76,8 +72,6 @@ internal sealed class ImagePublisher(
         string[] Tags,
         string[] ManifestDigests) : IStagedArtifact
     {
-        ArtifactKey IStagedArtifact.Key => Key;
-
         public static StagedImageIndex FromPending(PendingImageIndex pending, string digest) =>
             new(
                 Key: pending.Key,
@@ -204,10 +198,8 @@ internal sealed class ImagePublisher(
         if (stagedArtifact.IsAlreadyAtDestination)
         {
             logger.LogInformation(
-                "Skipping copy for {ArtifactKey}: source and destination are identical ({Location}@{Digest})",
-                stagedArtifact.Key.ToString(),
-                destination,
-                digest);
+                "Skipping copy: source and destination are identical ({Reference})",
+                destination.WithDigest(digest));
 
             return stagedArtifact;
         }

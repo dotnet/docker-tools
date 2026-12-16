@@ -13,7 +13,7 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
 // A base image observed at build time: its Docker-normalized reference and the top-level
 // manifest/index digest resolved for that reference.
-internal readonly record struct BaseImage(string Reference, string Digest);
+public readonly record struct BaseImage(string Reference, string Digest);
 
 // Schema persisted in the public "application/vnd.microsoft.imagebuilder.image-info.v1" OCI referrer.
 internal sealed record ImageInfo(IReadOnlyList<BaseImage> BaseImages);

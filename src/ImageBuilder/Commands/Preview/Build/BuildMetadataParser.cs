@@ -10,9 +10,9 @@ using System.Text.Json.Serialization;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
-internal sealed record BuildKitBuildMetadata(string ContainerImageDigest, IReadOnlyList<BaseImage> BaseImages);
+public sealed record BuildKitBuildMetadata(string ContainerImageDigest, IReadOnlyList<BaseImage> BaseImages);
 
-internal static class BuildMetadataParser
+public static class BuildMetadataParser
 {
     private const string DockerPurlPrefix = "pkg:docker/";
     private const string OciPurlPrefix = "pkg:oci/";
@@ -111,7 +111,7 @@ internal static class BuildMetadataParser
         return ImageName.Normalize(source);
     }
 
-    private static string? ConvertDockerPurlToReference(string purl)
+    public static string? ConvertDockerPurlToReference(string purl)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(purl);
 

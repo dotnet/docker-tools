@@ -15,14 +15,10 @@ internal sealed class DockerCli(
     IRegistryCredentialsProvider credentialsProvider,
     ILogger<DockerCli> logger) : IAsyncDisposable, IDisposable
 {
+    // BUILDX_NO_DEFAULT_ATTESTATIONS=1 prevents BuildKit on containerd image stores (such as
+    // Docker Desktop) from attaching OCI provenance attestation manifests by default, which
+    // would wrap single-platform builds in an OCI image index.
     private static readonly Dictionary<string, string> DefaultEnvironment = new()
-    {
-        ["BUILDKIT_PROGRESS"] = "plain"
-    };
-
-    // On containerd image stores (such as Docker Desktop), BuildKit attaches an OCI provenance attestation
-    // manifest by default, which wraps single-platform builds in an OCI image index.
-    private static readonly Dictionary<string, string> BuildEnvironment = new()
     {
         ["BUILDKIT_PROGRESS"] = "plain",
         ["BUILDX_NO_DEFAULT_ATTESTATIONS"] = "1"
@@ -37,7 +33,6 @@ internal sealed class DockerCli(
         // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
         ProcessTextOutput processOutput = await RunCheckedAsync(
             arguments: ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
-            environment: DefaultEnvironment,
             logLevel: LogLevel.Debug,
             standardInput: null,
             cancellationToken: cancellationToken);
@@ -59,7 +54,6 @@ internal sealed class DockerCli(
         await EnsureAuthenticatedForReferenceAsync(imageReference, cancellationToken);
         await RunCheckedAsync(
             arguments: ["pull", "--platform", platform, imageReference],
-            environment: DefaultEnvironment,
             logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
@@ -71,7 +65,6 @@ internal sealed class DockerCli(
         CancellationToken cancellationToken) =>
         RunCheckedAsync(
             arguments: ["tag", sourceReference, targetReference],
-            environment: DefaultEnvironment,
             logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
@@ -116,7 +109,6 @@ internal sealed class DockerCli(
 
         await RunCheckedAsync(
             arguments: [.. arguments],
-            environment: BuildEnvironment,
             logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
@@ -127,7 +119,6 @@ internal sealed class DockerCli(
         await EnsureAuthenticatedForReferenceAsync(imageReference, cancellationToken);
         await RunCheckedAsync(
             arguments: ["push", imageReference],
-            environment: DefaultEnvironment,
             logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
@@ -155,7 +146,6 @@ internal sealed class DockerCli(
 
         await RunCheckedAsync(
             arguments: [.. arguments],
-            environment: DefaultEnvironment,
             logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
@@ -184,7 +174,6 @@ internal sealed class DockerCli(
             {
                 await RunCheckedAsync(
                     arguments: ["logout", registry],
-                    environment: DefaultEnvironment,
                     logLevel: LogLevel.Information,
                     standardInput: null,
                     cancellationToken: CancellationToken.None);
@@ -233,7 +222,6 @@ internal sealed class DockerCli(
 
             await RunCheckedAsync(
                 arguments: ["login", "-u", credentials.Username, "--password-stdin", registry],
-                environment: DefaultEnvironment,
                 logLevel: LogLevel.Information,
                 standardInput: $"{credentials.Password}\n",
                 cancellationToken: cancellationToken);
@@ -248,20 +236,19 @@ internal sealed class DockerCli(
 
     private async Task<ProcessTextOutput> RunCheckedAsync(
         string[] arguments,
-        IReadOnlyDictionary<string, string> environment,
         LogLevel logLevel,
         string? standardInput,
         CancellationToken cancellationToken)
     {
         string argumentsText = string.Join(' ', arguments);
-        string environmentText = $"[{string.Join(", ", environment.Select(pair => $"{pair.Key}={pair.Value}"))}]";
+        string environmentText = $"[{string.Join(", ", DefaultEnvironment.Select(pair => $"{pair.Key}={pair.Value}"))}]";
 
         logger.Log(logLevel, "Running: docker {Arguments} (env: {Environment})", argumentsText, environmentText);
 
         ProcessTextOutput processOutput = await processRunner.RunAsync(
             fileName: "docker",
             arguments: arguments,
-            environment: environment,
+            environment: DefaultEnvironment,
             standardInput: standardInput,
             onOutputLine: line => Console.WriteLine(line.Content),
             cancellationToken: cancellationToken);

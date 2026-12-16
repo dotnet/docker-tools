@@ -6,12 +6,17 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Threading.Tasks;
 using Microsoft.DotNet.DockerTools.Common;
+using Microsoft.DotNet.ImageBuilder.Configuration;
 using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 using Microsoft.DotNet.ImageBuilder.Oras;
+using Microsoft.Extensions.Options;
+using OrasProject.Oras.Exceptions;
 using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
@@ -20,7 +25,9 @@ internal sealed class DockerImageBuilder(
     IProcessRunner processRunner,
     DockerCli dockerCli,
     IOrasService orasService,
+    ICopyImageService copyImageService,
     ImageInfoMetadataService imageInfoMetadataService,
+    IOptions<PublishConfiguration> publishConfigOptions,
     ILogger<DockerImageBuilder> logger)
 {
     private sealed record BuildStep(
@@ -72,7 +79,7 @@ internal sealed class DockerImageBuilder(
 
         ArgumentNullException.ThrowIfNull(registryTarget);
         EnsureAllPlatformsHaveTags(buildSteps);
-        return await BuildAndPushImagesAsync(buildSteps, registryTarget, buildPlatform, cancellationToken);
+        return await BuildAndPushImagesAsync(dependencyGraph, buildSteps, registryTarget, buildPlatform, cancellationToken);
     }
 
     private async Task<Dictionary<PlatformKey, ImageManifest>> BuildLocalImagesAsync(
@@ -119,6 +126,7 @@ internal sealed class DockerImageBuilder(
     }
 
     private async Task<Dictionary<PlatformKey, ImageManifest>> BuildAndPushImagesAsync(
+        DependencyGraph dependencyGraph,
         IReadOnlyList<BuildStep> buildSteps,
         RegistryTarget pushTarget,
         string buildPlatform,
@@ -137,6 +145,7 @@ internal sealed class DockerImageBuilder(
             foreach (BuildStep buildStep in buildSteps)
             {
                 IReadOnlyList<BaseImage> baseImages = await PullAndRecordBaseImagesAsync(
+                    dependencyGraph: dependencyGraph,
                     step: buildStep,
                     buildPlatform: buildPlatform,
                     resolvedDigests: resolvedDigests,
@@ -186,6 +195,7 @@ internal sealed class DockerImageBuilder(
     }
 
     private async Task<IReadOnlyList<BaseImage>> PullAndRecordBaseImagesAsync(
+        DependencyGraph dependencyGraph,
         BuildStep step,
         string buildPlatform,
         Dictionary<string, string> resolvedDigests,
@@ -195,6 +205,7 @@ internal sealed class DockerImageBuilder(
         CancellationToken cancellationToken)
     {
         IReadOnlyList<DockerfileBaseImage> dockerfileBaseImages = ParseDockerfileBaseImages(step, buildPlatform);
+        HashSet<string> canonicalDependencyReferences = GetCanonicalDependencyReferences(dependencyGraph, step.Key);
         Dictionary<string, string> baseDigestsByCanonicalReference = [with(StringComparer.Ordinal)];
 
         foreach (DockerfileBaseImage dockerfileBaseImage in dockerfileBaseImages)
@@ -210,17 +221,12 @@ internal sealed class DockerImageBuilder(
 
                 if (!resolvedDigests.TryGetValue(dockerfileBaseImage.BuildReference, out string? cachedDigest))
                 {
-                    if (!string.IsNullOrEmpty(parsedBuildReference.Digest))
-                    {
-                        cachedDigest = parsedBuildReference.Digest;
-                    }
-                    else
-                    {
-                        Descriptor descriptor = await orasService.GetDescriptorAsync(
-                            dockerfileBaseImage.BuildReference,
-                            cancellationToken);
-                        cachedDigest = descriptor.Digest;
-                    }
+                    bool isDependsOnParent = canonicalDependencyReferences.Contains(dockerfileBaseImage.CanonicalReference);
+                    cachedDigest = await EnsureBaseImageAvailableAndGetDigestAsync(
+                        dockerfileBaseImage: dockerfileBaseImage,
+                        parsedBuildReference: parsedBuildReference,
+                        isDependsOnParent: isDependsOnParent,
+                        cancellationToken: cancellationToken);
 
                     resolvedDigests[dockerfileBaseImage.BuildReference] = cachedDigest;
                 }
@@ -262,6 +268,126 @@ internal sealed class DockerImageBuilder(
         return baseDigestsByCanonicalReference
             .Select(pair => new BaseImage(Reference: pair.Key, Digest: pair.Value))
             .ToArray();
+    }
+
+    private async Task<string> EnsureBaseImageAvailableAndGetDigestAsync(
+        DockerfileBaseImage dockerfileBaseImage,
+        ImageName parsedBuildReference,
+        bool isDependsOnParent,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(parsedBuildReference.Digest))
+        {
+            return parsedBuildReference.Digest;
+        }
+
+        bool isRedirected = !string.Equals(
+            dockerfileBaseImage.CanonicalReference,
+            dockerfileBaseImage.BuildReference,
+            StringComparison.Ordinal);
+
+        if (isRedirected && CanImportIntoRegistry(parsedBuildReference))
+        {
+            string? targetDigest = await TryGetDigestAsync(dockerfileBaseImage.BuildReference, cancellationToken);
+            if (isDependsOnParent)
+            {
+                if (targetDigest is not null)
+                {
+                    return targetDigest;
+                }
+
+                await ImportBaseImageAsync(
+                    sourceReference: dockerfileBaseImage.CanonicalReference,
+                    destinationImage: parsedBuildReference,
+                    copyReferrers: true,
+                    cancellationToken: cancellationToken);
+            }
+            else
+            {
+                string? canonicalDigest = await TryGetDigestAsync(dockerfileBaseImage.CanonicalReference, cancellationToken);
+                if (targetDigest is null
+                    || (canonicalDigest is not null
+                        && !string.Equals(targetDigest, canonicalDigest, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await ImportBaseImageAsync(
+                        sourceReference: dockerfileBaseImage.CanonicalReference,
+                        destinationImage: parsedBuildReference,
+                        copyReferrers: false,
+                        cancellationToken: cancellationToken);
+                }
+                else
+                {
+                    return targetDigest;
+                }
+            }
+        }
+
+        Descriptor descriptor = await orasService.GetDescriptorAsync(
+            dockerfileBaseImage.BuildReference,
+            cancellationToken);
+        return descriptor.Digest;
+    }
+
+    private bool CanImportIntoRegistry(ImageName destinationImage) =>
+        !string.IsNullOrEmpty(destinationImage.Registry)
+        && !string.IsNullOrEmpty(destinationImage.Tag)
+        && string.IsNullOrEmpty(destinationImage.Digest)
+        && publishConfigOptions.Value.FindRegistryAuthentication(destinationImage.Registry) is not null;
+
+    private async Task ImportBaseImageAsync(
+        string sourceReference,
+        ImageName destinationImage,
+        bool copyReferrers,
+        CancellationToken cancellationToken)
+    {
+        ImageName parsedSource = ImageName.ParseNormalized(sourceReference);
+        string srcTagName = !string.IsNullOrEmpty(parsedSource.Digest)
+            ? $"{parsedSource.Repo}@{parsedSource.Digest}"
+            : $"{parsedSource.Repo}:{parsedSource.Tag}";
+        string destTagName = $"{destinationImage.Repo}:{destinationImage.Tag}";
+
+        logger.LogInformation(
+            "Importing base image '{SourceReference}' -> '{DestinationReference}'",
+            sourceReference,
+            destinationImage.ToString());
+
+        await copyImageService.ImportImageAsync(
+            destTagNames: [destTagName],
+            destAcrName: destinationImage.Registry,
+            srcTagName: srcTagName,
+            copyReferrers: copyReferrers,
+            cancellationToken: cancellationToken,
+            srcRegistryName: parsedSource.Registry);
+    }
+
+    private async Task<string?> TryGetDigestAsync(string imageReference, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Descriptor descriptor = await orasService.GetDescriptorAsync(imageReference, cancellationToken);
+            return descriptor.Digest;
+        }
+        catch (Exception ex) when (ex is NotFoundException or HttpRequestException { StatusCode: HttpStatusCode.NotFound })
+        {
+            return null;
+        }
+    }
+
+    private static HashSet<string> GetCanonicalDependencyReferences(
+        DependencyGraph dependencyGraph,
+        PlatformKey platformKey)
+    {
+        HashSet<string> references = [with(StringComparer.Ordinal)];
+        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
+        {
+            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
+            foreach (ImageReference parentReference in parentEntry.GetPlatformReferences())
+            {
+                references.Add(ImageName.Normalize(parentReference.ToString()));
+            }
+        }
+
+        return references;
     }
 
     private static IReadOnlyList<DockerfileBaseImage> ParseDockerfileBaseImages(BuildStep step, string buildPlatform)

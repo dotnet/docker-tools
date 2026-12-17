@@ -10,7 +10,11 @@ namespace Microsoft.DotNet.ImageBuilder.Configuration;
 /// </summary>
 public sealed record Acr
 {
-    private const string AcrDomain = ".azurecr.io";
+    /// <summary>
+    /// Domain suffix of every ACR login server.
+    /// </summary>
+    public const string AcrDomain = ".azurecr.io";
+
     private const string Https = "https://";
 
     private Acr(string name) => Name = name;
@@ -28,6 +32,12 @@ public sealed record Acr
 
         return new Acr(name);
     }
+
+    /// <summary>
+    /// Returns whether a registry host name is an ACR login server, e.g. "myregistry.azurecr.io".
+    /// </summary>
+    public static bool IsLoginServer(string registry) =>
+        registry.EndsWith(AcrDomain, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Name of the ACR without the ".azurecr.io" suffix.

@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using Microsoft.DotNet.ImageBuilder.Configuration;
 using Microsoft.DotNet.ImageBuilder.Models.Manifest;
 
 namespace Microsoft.DotNet.ImageBuilder;
@@ -18,13 +19,12 @@ public static class DockerHelper
 
     public const string DockerHubRegistry = "docker.io";
     public const string DockerHubApiRegistry = "registry-1.docker.io";
-    public const string AcrDomain = ".azurecr.io";
 
     public static string FormatAcrName(string acrName)
     {
-        if (!acrName.EndsWith(AcrDomain, StringComparison.OrdinalIgnoreCase))
+        if (!Acr.IsLoginServer(acrName))
         {
-            acrName = $"{acrName}{AcrDomain}";
+            acrName = $"{acrName}{Acr.AcrDomain}";
         }
 
         return acrName;

@@ -5,6 +5,7 @@ using System;
 using System.Linq;
 using Azure.Core;
 using Azure.ResourceManager.ContainerRegistry;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -12,6 +13,12 @@ namespace Microsoft.DotNet.ImageBuilder.Configuration;
 
 public static class ConfigurationExtensions
 {
+    /// <summary>
+    /// Returns whether ImageBuilder is running in an Azure Pipelines build.
+    /// </summary>
+    public static bool IsAzurePipelines(this IConfiguration configuration) =>
+        !string.IsNullOrEmpty(configuration["TF_BUILD"]);
+
     public static void AddPublishConfiguration(this IHostApplicationBuilder builder)
     {
         builder.Services

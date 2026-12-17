@@ -252,17 +252,22 @@ public sealed class DockerCli(
         CancellationToken cancellationToken)
     {
         string argumentsText = string.Join(' ', arguments);
-        string environmentText = $"[{string.Join(", ", DefaultEnvironment.Select(pair => $"{pair.Key}={pair.Value}"))}]";
+        string environmentText = string.Join(", ", DefaultEnvironment.Select(pair => $"{pair.Key}={pair.Value}"));
 
-        logger.Log(logLevel, "Running: docker {Arguments} (env: {Environment})", argumentsText, environmentText);
+        logger.Log(logLevel, "Running: docker {Arguments}", argumentsText);
+        logger.Log(logLevel, "Env: {Environment}", environmentText);
 
-        ProcessTextOutput processOutput = await processRunner.RunAsync(
-            fileName: "docker",
-            arguments: arguments,
-            environment: DefaultEnvironment,
-            standardInput: standardInput,
-            onOutputLine: line => Console.WriteLine(line.Content),
-            cancellationToken: cancellationToken);
+        ProcessTextOutput processOutput;
+        using (logger.BeginScope("docker"))
+        {
+            processOutput = await processRunner.RunAsync(
+                fileName: "docker",
+                arguments: arguments,
+                environment: DefaultEnvironment,
+                standardInput: standardInput,
+                onOutputLine: line => logger.Log(logLevel, "{DockerOutput}", line.Content),
+                cancellationToken: cancellationToken);
+        }
 
         if (processOutput.ExitStatus.ExitCode != 0)
         {

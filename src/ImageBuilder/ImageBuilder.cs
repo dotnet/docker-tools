@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
@@ -9,6 +9,7 @@ using Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 using Microsoft.DotNet.ImageBuilder.Commands.Preview.Publish;
 using Microsoft.DotNet.ImageBuilder.Commands.Signing;
 using Microsoft.DotNet.ImageBuilder.Configuration;
+using Microsoft.DotNet.ImageBuilder.Logging;
 using Microsoft.DotNet.ImageBuilder.Oras;
 using Microsoft.DotNet.ImageBuilder.RateLimiting;
 using Microsoft.DotNet.ImageBuilder.Services;
@@ -16,6 +17,7 @@ using Microsoft.DotNet.ImageBuilder.Signing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Http.Resilience;
+using Microsoft.Extensions.Logging.Console;
 using Polly;
 using ICommand = Microsoft.DotNet.ImageBuilder.Commands.ICommand;
 
@@ -41,15 +43,29 @@ public static class ImageBuilder
             builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
             builder.Logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Warning);
             builder.Logging.AddFilter("Microsoft.Extensions.Hosting", LogLevel.Warning);
-        }
 
-        // Keep these options in sync with the updater's logging configuration in src/ImageBuilder.Updater/Program.cs.
-        builder.Logging.AddSimpleConsole(options =>
+            // Azure Pipelines renders ANSI colors, but redirects output, which disables colors by default.
+            // FORCE_COLOR is honored by both the console logger and ConciseConsoleFormatter.
+            bool isAzurePipelines = !string.IsNullOrEmpty(builder.Configuration["TF_BUILD"]);
+            bool isColorDisabled = !string.IsNullOrEmpty(builder.Configuration["NO_COLOR"]);
+            if (isAzurePipelines && !isColorDisabled)
+            {
+                Environment.SetEnvironmentVariable("FORCE_COLOR", "1");
+            }
+
+            builder.Logging.AddConsole(options => options.FormatterName = ConciseConsoleFormatter.FormatterName);
+            builder.Logging.AddConsoleFormatter<ConciseConsoleFormatter, ConsoleFormatterOptions>();
+        }
+        else
         {
-            options.IncludeScopes = true;
-            options.SingleLine = true;
-            options.TimestampFormat = "HH:mm:ss ";
-        });
+            // Keep these options in sync with the updater's logging configuration in src/ImageBuilder.Updater/Program.cs.
+            builder.Logging.AddSimpleConsole(options =>
+            {
+                options.IncludeScopes = true;
+                options.SingleLine = true;
+                options.TimestampFormat = "HH:mm:ss ";
+            });
+        }
 
         // Register abstractions
         builder.Services.AddSingleton<IFileSystem, FileSystem>();

@@ -26,10 +26,11 @@ internal sealed class BuildxCommand(DockerCli dockerCli, DockerImageBuilder dock
     {
         ManifestFile manifestFile = ManifestSerializer.Load(options.ManifestFilePath);
         DependencyGraph dependencyGraph = manifestFile.Manifest.CreateDependencyGraph();
+        string localPlatform = await dockerCli.GetPlatformAsync(cancellationToken);
 
         IReadOnlyList<PlatformKey> targetKeys = options.SelectedPlatformKeys switch
         {
-            [] => await GetAllKeysThatCanBuildLocallyAsync(dependencyGraph, cancellationToken),
+            [] => GetAllKeysThatCanBuildLocally(dependencyGraph, localPlatform),
             _ => options.SelectedPlatformKeys,
         };
 
@@ -56,6 +57,7 @@ internal sealed class BuildxCommand(DockerCli dockerCli, DockerImageBuilder dock
             manifestFile: manifestFile,
             dependencyGraph: dependencyGraph,
             orderedPlatformKeys: orderedPlatformKeys,
+            buildPlatform: localPlatform,
             buildArgOverrides: options.BuildArgs,
             noCache: options.NoCache,
             dockerBuildOptions: options.DockerBuildOptions,
@@ -74,12 +76,10 @@ internal sealed class BuildxCommand(DockerCli dockerCli, DockerImageBuilder dock
         }
     }
 
-    private async Task<IReadOnlyList<PlatformKey>> GetAllKeysThatCanBuildLocallyAsync(
+    private static PlatformKey[] GetAllKeysThatCanBuildLocally(
         DependencyGraph graph,
-        CancellationToken cancellationToken)
+        string localPlatform)
     {
-        string localPlatform = await dockerCli.GetPlatformAsync(cancellationToken);
-
         // localPlatform is "<os>/<arch>" without a variant, e.g. "linux/amd64", "linux/arm64", or "windows/amd64".
         // Manifest platforms may include a variant. When localPlatform is "linux/arm64":
         //   "linux/arm64" -> match, "linux/arm64/v8" -> match, "linux/arm/v7" -> no, "linux/amd64" -> no.

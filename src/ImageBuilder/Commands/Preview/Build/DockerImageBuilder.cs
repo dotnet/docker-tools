@@ -62,6 +62,7 @@ public sealed class DockerImageBuilder(
         ManifestFile manifestFile,
         DependencyGraph dependencyGraph,
         IReadOnlyList<PlatformKey> orderedPlatformKeys,
+        string buildPlatform,
         IReadOnlyDictionary<string, string> buildArgOverrides,
         bool noCache,
         IReadOnlyList<string> dockerBuildOptions,
@@ -69,7 +70,6 @@ public sealed class DockerImageBuilder(
         MirrorRegistry? mirrorRegistry = null,
         CancellationToken cancellationToken = default)
     {
-        string buildPlatform = await dockerCli.GetPlatformAsync(cancellationToken);
         string? manifestRegistry = RegistryTarget.GetManifestRegistry(manifestFile.Manifest);
 
         List<BuildStep> buildSteps = CreateBuildSteps(

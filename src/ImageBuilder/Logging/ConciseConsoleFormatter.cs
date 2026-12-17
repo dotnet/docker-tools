@@ -3,21 +3,17 @@
 
 using System;
 using System.IO;
-using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Console;
 
 namespace Microsoft.DotNet.ImageBuilder.Logging;
 
 /// <summary>
-/// Formats each console log line as <c>[level][scope]... message</c>, without timestamps, categories, or event IDs.
+/// Formats each console log line as <c>[level] message</c>, without timestamps, categories, event IDs, or scopes.
 /// </summary>
 internal sealed class ConciseConsoleFormatter() : ConsoleFormatter(FormatterName)
 {
     public const string FormatterName = "concise";
-
-    private const string ResetColor = "\e[0m";
-    private const string ScopeColor = "\e[90m";
 
     private readonly bool _isColorEnabled = GetIsColorEnabled();
 
@@ -32,55 +28,47 @@ internal sealed class ConciseConsoleFormatter() : ConsoleFormatter(FormatterName
             return;
         }
 
-        string prefix = CreatePrefix(logEntry.LogLevel, scopeProvider);
+        LineFormat lineFormat = CreateLineFormat(logEntry.LogLevel);
 
         if (message is not null)
         {
-            WriteLines(textWriter, prefix, message);
+            WriteLines(textWriter, lineFormat, message);
         }
 
         if (logEntry.Exception is not null)
         {
-            WriteLines(textWriter, prefix, logEntry.Exception.ToString());
+            WriteLines(textWriter, lineFormat, logEntry.Exception.ToString());
         }
     }
 
-    private string CreatePrefix(LogLevel logLevel, IExternalScopeProvider? scopeProvider)
+    private LineFormat CreateLineFormat(LogLevel logLevel)
     {
-        StringBuilder prefix = new();
-        AppendTag(prefix, GetLevelName(logLevel), GetLevelColor(logLevel));
+        string levelTag = $"[{GetLevelName(logLevel)}]";
 
-        scopeProvider?.ForEachScope(
-            (scope, state) => state.Formatter.AppendTag(state.Prefix, scope?.ToString(), ScopeColor),
-            (Formatter: this, Prefix: prefix));
+        if (!_isColorEnabled)
+        {
+            return new LineFormat(Prefix: $"{levelTag} ", Suffix: "");
+        }
 
-        prefix.Append(' ');
-        return prefix.ToString();
+        string levelColor = GetLevelColor(logLevel);
+
+        // Low-priority lines are entirely colored (gray) so that higher-priority lines stand out.
+        bool isLowPriority = logLevel <= LogLevel.Debug;
+        if (isLowPriority)
+        {
+            return new LineFormat(Prefix: $"{levelColor}{levelTag} ", Suffix: AnsiColor.Reset);
+        }
+
+        return new LineFormat(Prefix: $"{levelColor}{levelTag}{AnsiColor.Reset} ", Suffix: "");
     }
 
-    private void AppendTag(StringBuilder prefix, string? tag, string color)
-    {
-        if (string.IsNullOrEmpty(tag))
-        {
-            return;
-        }
-
-        if (_isColorEnabled)
-        {
-            prefix.Append(color).Append('[').Append(tag).Append(']').Append(ResetColor);
-        }
-        else
-        {
-            prefix.Append('[').Append(tag).Append(']');
-        }
-    }
-
-    private static void WriteLines(TextWriter textWriter, string prefix, string text)
+    private static void WriteLines(TextWriter textWriter, LineFormat lineFormat, string text)
     {
         foreach (ReadOnlySpan<char> line in text.AsSpan().EnumerateLines())
         {
-            textWriter.Write(prefix);
-            textWriter.WriteLine(line);
+            textWriter.Write(lineFormat.Prefix);
+            textWriter.Write(line);
+            textWriter.WriteLine(lineFormat.Suffix);
         }
     }
 
@@ -97,12 +85,12 @@ internal sealed class ConciseConsoleFormatter() : ConsoleFormatter(FormatterName
 
     private static string GetLevelColor(LogLevel logLevel) => logLevel switch
     {
-        LogLevel.Trace => "\e[90m",
-        LogLevel.Debug => "\e[36m",
-        LogLevel.Information => "\e[32m",
-        LogLevel.Warning => "\e[33m",
-        LogLevel.Error => "\e[31m",
-        LogLevel.Critical => "\e[1;31m",
+        LogLevel.Trace => AnsiColor.Gray,
+        LogLevel.Debug => AnsiColor.Gray,
+        LogLevel.Information => AnsiColor.Green,
+        LogLevel.Warning => AnsiColor.Yellow,
+        LogLevel.Error => AnsiColor.Red,
+        LogLevel.Critical => AnsiColor.BoldRed,
         _ => throw new ArgumentOutOfRangeException(nameof(logLevel), logLevel, null),
     };
 
@@ -120,5 +108,17 @@ internal sealed class ConciseConsoleFormatter() : ConsoleFormatter(FormatterName
         }
 
         return !Console.IsOutputRedirected;
+    }
+
+    private readonly record struct LineFormat(string Prefix, string Suffix);
+
+    private static class AnsiColor
+    {
+        public const string Reset = "\e[0m";
+        public const string Gray = "\e[90m";
+        public const string Green = "\e[32m";
+        public const string Yellow = "\e[33m";
+        public const string Red = "\e[31m";
+        public const string BoldRed = "\e[1;31m";
     }
 }

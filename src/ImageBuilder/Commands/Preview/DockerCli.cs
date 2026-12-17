@@ -34,7 +34,6 @@ public sealed class DockerCli(
         // Expected output: "<os>/<arch>", e.g. "linux/amd64", "linux/arm64", or "windows/amd64" (no variant).
         ProcessTextOutput processOutput = await RunCheckedAsync(
             arguments: ["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
-            logLevel: LogLevel.Debug,
             standardInput: null,
             cancellationToken: cancellationToken);
 
@@ -55,7 +54,6 @@ public sealed class DockerCli(
         await EnsureAuthenticatedForReferenceAsync(imageReference, cancellationToken);
         await RunCheckedAsync(
             arguments: ["pull", "--platform", platform, imageReference],
-            logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
     }
@@ -66,7 +64,6 @@ public sealed class DockerCli(
         CancellationToken cancellationToken) =>
         RunCheckedAsync(
             arguments: ["tag", sourceReference, targetReference],
-            logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
 
@@ -110,7 +107,6 @@ public sealed class DockerCli(
 
         await RunCheckedAsync(
             arguments: [.. arguments],
-            logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
     }
@@ -120,7 +116,6 @@ public sealed class DockerCli(
         await EnsureAuthenticatedForReferenceAsync(imageReference, cancellationToken);
         await RunCheckedAsync(
             arguments: ["push", imageReference],
-            logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
     }
@@ -152,7 +147,6 @@ public sealed class DockerCli(
 
         await RunCheckedAsync(
             arguments: [.. arguments],
-            logLevel: LogLevel.Information,
             standardInput: null,
             cancellationToken: cancellationToken);
     }
@@ -185,7 +179,6 @@ public sealed class DockerCli(
             {
                 await RunCheckedAsync(
                     arguments: ["logout", registry],
-                    logLevel: LogLevel.Information,
                     standardInput: null,
                     cancellationToken: CancellationToken.None);
             }
@@ -232,7 +225,6 @@ public sealed class DockerCli(
 
             await RunCheckedAsync(
                 arguments: ["login", "-u", credentials.Username, "--password-stdin", registry],
-                logLevel: LogLevel.Information,
                 standardInput: $"{credentials.Password}\n",
                 cancellationToken: cancellationToken);
 
@@ -247,31 +239,36 @@ public sealed class DockerCli(
 
     private async Task<ProcessTextOutput> RunCheckedAsync(
         string[] arguments,
-        LogLevel logLevel,
         string? standardInput,
         CancellationToken cancellationToken)
     {
         string argumentsText = string.Join(' ', arguments);
         string environmentText = string.Join(", ", DefaultEnvironment.Select(pair => $"{pair.Key}={pair.Value}"));
 
-        logger.Log(logLevel, "Running: docker {Arguments}", argumentsText);
-        logger.Log(logLevel, "Env: {Environment}", environmentText);
+        logger.LogInformation("Running `docker {Arguments}` with env {Environment}", argumentsText, environmentText);
 
-        ProcessTextOutput processOutput;
-        using (logger.BeginScope("docker"))
-        {
-            processOutput = await processRunner.RunAsync(
-                fileName: "docker",
-                arguments: arguments,
-                environment: DefaultEnvironment,
-                standardInput: standardInput,
-                onOutputLine: line => logger.Log(logLevel, "{DockerOutput}", line.Content),
-                cancellationToken: cancellationToken);
-        }
+        long startTimestamp = Stopwatch.GetTimestamp();
+        ProcessTextOutput processOutput = await processRunner.RunAsync(
+            fileName: "docker",
+            arguments: arguments,
+            environment: DefaultEnvironment,
+            standardInput: standardInput,
+            onOutputLine: line => logger.LogDebug("docker: {OutputLine}", line.Content),
+            cancellationToken: cancellationToken);
+        double elapsedSeconds = Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds;
 
-        if (processOutput.ExitStatus.ExitCode != 0)
+        int exitCode = processOutput.ExitStatus.ExitCode;
+        LogLevel completionLogLevel = exitCode == 0 ? LogLevel.Information : LogLevel.Error;
+        logger.Log(
+            completionLogLevel,
+            "`docker {Command}` finished with exit code {ExitCode} in {ElapsedSeconds:0.0}s",
+            arguments[0],
+            exitCode,
+            elapsedSeconds);
+
+        if (exitCode != 0)
         {
-            throw new DockerCommandException(arguments, processOutput.ExitStatus.ExitCode);
+            throw new DockerCommandException(arguments, exitCode);
         }
 
         return processOutput;

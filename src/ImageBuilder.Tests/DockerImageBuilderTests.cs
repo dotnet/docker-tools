@@ -60,6 +60,7 @@ public sealed class DockerImageBuilderTests
             manifestFile: workspace.ManifestFile,
             dependencyGraph: graph,
             orderedPlatformKeys: keys,
+            buildPlatform: "linux/amd64",
             buildArgOverrides: new Dictionary<string, string>(),
             noCache: false,
             dockerBuildOptions: [],
@@ -133,6 +134,7 @@ public sealed class DockerImageBuilderTests
             manifestFile: workspace.ManifestFile,
             dependencyGraph: graph,
             orderedPlatformKeys: keys,
+            buildPlatform: "linux/amd64",
             buildArgOverrides: new Dictionary<string, string> { ["ALPINE_VERSION"] = "3.26" },
             noCache: false,
             dockerBuildOptions: [],
@@ -217,6 +219,7 @@ public sealed class DockerImageBuilderTests
                 manifestFile: workspace.ManifestFile,
                 dependencyGraph: graph,
                 orderedPlatformKeys: keys,
+                buildPlatform: "linux/amd64",
                 buildArgOverrides: new Dictionary<string, string>(),
                 noCache: false,
                 dockerBuildOptions: [],
@@ -254,6 +257,7 @@ public sealed class DockerImageBuilderTests
                 manifestFile: workspace.ManifestFile,
                 dependencyGraph: graph,
                 orderedPlatformKeys: keys,
+                buildPlatform: "linux/amd64",
                 buildArgOverrides: new Dictionary<string, string>(),
                 noCache: false,
                 dockerBuildOptions: [],
@@ -338,6 +342,7 @@ public sealed class DockerImageBuilderTests
             manifestFile: workspace.ManifestFile,
             dependencyGraph: graph,
             orderedPlatformKeys: keys,
+            buildPlatform: "linux/amd64",
             buildArgOverrides: new Dictionary<string, string>(),
             noCache: false,
             dockerBuildOptions: [],
@@ -386,6 +391,7 @@ public sealed class DockerImageBuilderTests
             manifestFile: workspace.ManifestFile,
             dependencyGraph: graph,
             orderedPlatformKeys: keys,
+            buildPlatform: "linux/amd64",
             buildArgOverrides: new Dictionary<string, string>(),
             noCache: false,
             dockerBuildOptions: [],
@@ -431,6 +437,7 @@ public sealed class DockerImageBuilderTests
             manifestFile: workspace.ManifestFile,
             dependencyGraph: graph,
             orderedPlatformKeys: keys,
+            buildPlatform: "linux/amd64",
             buildArgOverrides: new Dictionary<string, string>(),
             noCache: false,
             dockerBuildOptions: [],
@@ -470,15 +477,6 @@ public sealed class DockerImageBuilderTests
             {
                 string[] args = arguments.ToArray();
                 dockerCommands.Add(args);
-
-                if (args[0] == "version")
-                {
-                    return new ProcessTextOutput(
-                        new ProcessExitStatus(0, canceled: false, signal: null),
-                        standardOutput: "linux/amd64\n",
-                        standardError: string.Empty,
-                        processId: 1);
-                }
 
                 return new ProcessTextOutput(
                     new ProcessExitStatus(0, canceled: false, signal: null),

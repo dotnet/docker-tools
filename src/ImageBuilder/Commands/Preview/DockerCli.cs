@@ -10,7 +10,7 @@ using Microsoft.DotNet.DockerTools.Common;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 
-internal sealed class DockerCli(
+public sealed class DockerCli(
     IProcessRunner processRunner,
     IRegistryCredentialsProvider credentialsProvider,
     ILogger<DockerCli> logger) : IAsyncDisposable, IDisposable
@@ -27,6 +27,7 @@ internal sealed class DockerCli(
     private readonly SemaphoreSlim _loginGate = new(initialCount: 1, maxCount: 1);
     private readonly HashSet<string> _checkedRegistries = [with(StringComparer.OrdinalIgnoreCase)];
     private readonly HashSet<string> _loggedInRegistries = [with(StringComparer.OrdinalIgnoreCase)];
+    private int _isDisposed;
 
     public async Task<string> GetPlatformAsync(CancellationToken cancellationToken)
     {
@@ -129,6 +130,11 @@ internal sealed class DockerCli(
         IReadOnlyList<string> manifestReferences,
         CancellationToken cancellationToken)
     {
+        if (tagReferences.Count == 0)
+        {
+            throw new ArgumentException("At least one tag reference is required to create an image index.", nameof(tagReferences));
+        }
+
         string[] references = [.. tagReferences, .. manifestReferences];
         foreach (string reference in references)
         {
@@ -155,6 +161,11 @@ internal sealed class DockerCli(
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
+        {
+            return;
+        }
+
         string[] registriesToLogout;
         await _loginGate.WaitAsync();
         try
@@ -213,10 +224,9 @@ internal sealed class DockerCli(
                 credsHost: null,
                 cancellationToken: cancellationToken);
 
-            _checkedRegistries.Add(registry);
-
             if (credentials is null)
             {
+                _checkedRegistries.Add(registry);
                 return;
             }
 
@@ -226,6 +236,7 @@ internal sealed class DockerCli(
                 standardInput: $"{credentials.Password}\n",
                 cancellationToken: cancellationToken);
 
+            _checkedRegistries.Add(registry);
             _loggedInRegistries.Add(registry);
         }
         finally
@@ -262,5 +273,5 @@ internal sealed class DockerCli(
     }
 }
 
-internal sealed class DockerCommandException(IEnumerable<string> arguments, int exitCode)
+public sealed class DockerCommandException(IEnumerable<string> arguments, int exitCode)
     : Exception($"Command 'docker {string.Join(' ', arguments)}' exited with exit code {exitCode}.");

@@ -128,9 +128,7 @@ extends:
               --push `
               --registry-override "$(acr-staging-test.server)" `
               --repo-prefix "build-staging/$(Build.BuildId)/" `
-              --build-arg "PUBLISH_REGISTRY=$(acr-staging-test.server)" `
-              --build-arg "REPO_PREFIX=build-staging/$(Build.BuildId)/" `
-              --build-arg "MIRROR_REGISTRY=$(acr-staging-test.server)/mirror/" `
+              --mirror-registry "$(acr-staging-test.server)/mirror/" `
               --output "$(Build.ArtifactStagingDirectory)/image-artifact-details-$(System.JobName).json"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           displayName: Build and push Tree images

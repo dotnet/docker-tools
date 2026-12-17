@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 
@@ -46,6 +47,23 @@ internal sealed class ParentImageReferenceMap(
         return false;
     }
 
+    public static HashSet<string> GetCanonicalParentReferences(
+        DependencyGraph dependencyGraph,
+        PlatformKey platformKey)
+    {
+        HashSet<string> references = [];
+        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
+        {
+            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
+            foreach (string canonicalReference in GetCanonicalReferences(parentEntry))
+            {
+                references.Add(canonicalReference);
+            }
+        }
+
+        return references;
+    }
+
     private IEnumerable<ParentReferencePair> GetParentReferencePairs(PlatformKey dependencyKey)
     {
         PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
@@ -58,4 +76,8 @@ internal sealed class ParentImageReferenceMap(
                 TargetReference: ImageName.Normalize(targetLocation.WithTag(manifestReference.Tag)));
         }
     }
+
+    private static IEnumerable<string> GetCanonicalReferences(PlatformEntry platformEntry) =>
+        platformEntry.GetPlatformReferences()
+            .Select(manifestReference => ImageName.Normalize(manifestReference.ToString()));
 }

@@ -9,11 +9,11 @@ using System.Threading.Tasks;
 namespace Microsoft.DotNet.ImageBuilder;
 
 // Holds either a value or an error. The held object's type tells which, so T and TError must be unrelated types.
-internal readonly union Result<T, TError>(T, TError)
+public readonly union Result<T, TError>(T, TError)
     where T : notnull
     where TError : notnull;
 
-internal static class ResultExtensions
+public static class ResultExtensions
 {
     extension<T, TError>(Result<T, TError> result)
         where T : notnull

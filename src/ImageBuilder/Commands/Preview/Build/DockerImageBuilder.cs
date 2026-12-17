@@ -19,7 +19,7 @@ using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
-internal sealed class DockerImageBuilder(
+public sealed class DockerImageBuilder(
     DockerCli dockerCli,
     IOrasService orasService,
     ICopyImageService copyImageService,
@@ -39,21 +39,23 @@ internal sealed class DockerImageBuilder(
         bool NoCache,
         IReadOnlyList<string> DockerBuildOptions);
 
+    private readonly record struct BuiltImage(string TargetTag, string Digest);
+
     private sealed class BuildRunState
     {
-        private readonly Dictionary<string, string> _pulledPlatformByTag = [];
+        private readonly Dictionary<string, string> _localPlatformByReference = [];
 
         public Dictionary<string, string> DigestsByReference { get; } = [];
-        public HashSet<string> BuiltReferences { get; } = [];
+        public Dictionary<string, BuiltImage> BuiltImagesByCanonicalReference { get; } = [];
 
-        // A local Docker tag only holds one architecture at a time, so skip pulling only if the tag
-        // was most recently pulled for this same platform.
-        public bool IsPulledLocally(string reference, string platform) =>
-            _pulledPlatformByTag.TryGetValue(reference, out string? pulledPlatform)
-            && string.Equals(pulledPlatform, platform, StringComparison.OrdinalIgnoreCase);
+        // A local Docker tag only holds one architecture at a time, so skip pulling or tagging only
+        // if the reference was most recently prepared for this same platform.
+        public bool IsAvailableLocally(string reference, string platform) =>
+            _localPlatformByReference.TryGetValue(reference, out string? localPlatform)
+            && string.Equals(localPlatform, platform, StringComparison.OrdinalIgnoreCase);
 
-        public void RecordLocalPull(string reference, string platform) =>
-            _pulledPlatformByTag[reference] = platform;
+        public void RecordLocalAvailability(string reference, string platform) =>
+            _localPlatformByReference[reference] = platform;
     }
 
     public async Task<Dictionary<PlatformKey, ImageManifest>> BuildAsync(
@@ -63,11 +65,12 @@ internal sealed class DockerImageBuilder(
         IReadOnlyDictionary<string, string> buildArgOverrides,
         bool noCache,
         IReadOnlyList<string> dockerBuildOptions,
-        RegistryTarget? registryTarget,
         RegistryTarget? pushTarget,
-        CancellationToken cancellationToken)
+        MirrorRegistry? mirrorRegistry = null,
+        CancellationToken cancellationToken = default)
     {
         string buildPlatform = await dockerCli.GetPlatformAsync(cancellationToken);
+        string? manifestRegistry = RegistryTarget.GetManifestRegistry(manifestFile.Manifest);
 
         List<BuildStep> buildSteps = CreateBuildSteps(
             manifestFile: manifestFile,
@@ -75,27 +78,46 @@ internal sealed class DockerImageBuilder(
             orderedPlatformKeys: orderedPlatformKeys,
             buildArgOverrides: buildArgOverrides,
             buildPlatform: buildPlatform,
+            manifestRegistry: manifestRegistry,
+            mirrorRegistry: mirrorRegistry,
             noCache: noCache,
             dockerBuildOptions: dockerBuildOptions,
             isPushEnabled: pushTarget is not null);
+
+        ParentImageReferenceMap? parentReferenceMap = pushTarget is not null
+            ? new ParentImageReferenceMap(dependencyGraph, pushTarget)
+            : null;
 
         Dictionary<PlatformKey, ImageManifest> builtManifests = [];
         BuildRunState buildState = new();
 
         foreach (BuildStep buildStep in buildSteps)
         {
-            IReadOnlyList<BaseImage> recordedBaseImages =
-                pushTarget is not null
-                    ? await PullBaseImagesAsync(
-                        dependencyGraph: dependencyGraph,
-                        step: buildStep,
-                        buildState: buildState,
-                        cancellationToken: cancellationToken)
-                    : [];
+            IReadOnlyList<BaseImage> recordedBaseImages = [];
+            if (parentReferenceMap is not null)
+            {
+                recordedBaseImages = await PrepareBaseImagesForPushAsync(
+                    parentReferenceMap: parentReferenceMap,
+                    manifestRegistry: manifestRegistry,
+                    mirrorRegistry: mirrorRegistry,
+                    step: buildStep,
+                    buildState: buildState,
+                    cancellationToken: cancellationToken);
+            }
+            else if (mirrorRegistry is not null)
+            {
+                await PrepareMirroredBaseImagesAsync(
+                    dependencyGraph: dependencyGraph,
+                    manifestRegistry: manifestRegistry,
+                    mirrorRegistry: mirrorRegistry,
+                    step: buildStep,
+                    buildState: buildState,
+                    cancellationToken: cancellationToken);
+            }
 
-            string[] targetTags = GetTargetTags(buildStep, pushTarget ?? registryTarget);
+            string[] targetTags = GetTargetTags(buildStep, pushTarget);
             string[] sourceRegistries = buildStep.BaseImages
-                .Select(baseImage => ImageName.ParseNormalized(baseImage.BuildReference).Registry)
+                .Select(baseImage => ImageName.ParseNormalized(baseImage.Reference).Registry)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
@@ -118,7 +140,11 @@ internal sealed class DockerImageBuilder(
                     baseImages: recordedBaseImages,
                     buildState: buildState,
                     cancellationToken: cancellationToken)
-                : CreateLocalManifest(buildStep, registryTarget);
+                : new ImageManifest
+                {
+                    Repository = buildStep.Repo.Name,
+                    Tags = buildStep.ImageReferences.Select(reference => reference.Tag).ToArray()
+                };
         }
 
         return builtManifests;
@@ -140,14 +166,15 @@ internal sealed class DockerImageBuilder(
         string representativeTag = targetTags[0];
         Descriptor descriptor = await orasService.GetDescriptorAsync(representativeTag, cancellationToken);
 
-        foreach (string targetTag in targetTags)
+        RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(step.Repo);
+        foreach (ImageReference imageReference in step.ImageReferences)
         {
-            string normalizedTargetTag = ImageName.Normalize(targetTag);
-            buildState.BuiltReferences.Add(normalizedTargetTag);
-            buildState.DigestsByReference[normalizedTargetTag] = descriptor.Digest;
+            string targetTag = targetLocation.WithTag(imageReference.Tag);
+            string canonicalReference = ImageName.Normalize(imageReference.ToString());
+            buildState.BuiltImagesByCanonicalReference[canonicalReference] =
+                new BuiltImage(TargetTag: targetTag, Digest: descriptor.Digest);
         }
 
-        RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(step.Repo);
         await imageInfoMetadataService.AttachAsync(
             digestReference: targetLocation.WithDigest(descriptor.Digest),
             imageInfo: new ImageInfo(baseImages),
@@ -162,39 +189,28 @@ internal sealed class DockerImageBuilder(
         };
     }
 
-    private static ImageManifest CreateLocalManifest(BuildStep step, RegistryTarget? registryTarget)
-    {
-        string repository = registryTarget is not null
-            ? registryTarget.GetRepositoryLocation(step.Repo).Repository
-            : step.Repo.Name;
-
-        return new ImageManifest
-        {
-            Registry = registryTarget?.Registry,
-            Repository = repository,
-            Tags = step.ImageReferences.Select(reference => reference.Tag).ToArray()
-        };
-    }
-
-    private async Task<IReadOnlyList<BaseImage>> PullBaseImagesAsync(
-        DependencyGraph dependencyGraph,
+    private async Task<IReadOnlyList<BaseImage>> PrepareBaseImagesForPushAsync(
+        ParentImageReferenceMap parentReferenceMap,
+        string? manifestRegistry,
+        MirrorRegistry? mirrorRegistry,
         BuildStep step,
         BuildRunState buildState,
         CancellationToken cancellationToken)
     {
-        HashSet<string> internalImageReferences = GetInternalDependencyReferences(dependencyGraph, step.Key);
         Dictionary<string, string> digestsByCanonicalReference = [];
 
         foreach (DockerfileBaseImage baseImage in step.BaseImages)
         {
-            bool isInternalImage = internalImageReferences.Contains(baseImage.CanonicalReference);
             string digest = await PrepareBaseImageAsync(
+                parentReferenceMap: parentReferenceMap,
+                manifestRegistry: manifestRegistry,
+                mirrorRegistry: mirrorRegistry,
+                platformKey: step.Key,
                 baseImage: baseImage,
-                isInternalImage: isInternalImage,
                 buildState: buildState,
                 cancellationToken: cancellationToken);
 
-            digestsByCanonicalReference[baseImage.CanonicalReference] = digest;
+            digestsByCanonicalReference[baseImage.Reference] = digest;
         }
 
         return digestsByCanonicalReference
@@ -202,28 +218,190 @@ internal sealed class DockerImageBuilder(
             .ToArray();
     }
 
-    private async Task<string> PrepareBaseImageAsync(
-        DockerfileBaseImage baseImage,
-        bool isInternalImage,
+    private async Task PrepareMirroredBaseImagesAsync(
+        DependencyGraph dependencyGraph,
+        string? manifestRegistry,
+        MirrorRegistry mirrorRegistry,
+        BuildStep step,
         BuildRunState buildState,
         CancellationToken cancellationToken)
     {
-        if (buildState.BuiltReferences.Contains(baseImage.BuildReference))
+        HashSet<string> internalParentReferences =
+            ParentImageReferenceMap.GetCanonicalParentReferences(dependencyGraph, step.Key);
+
+        foreach (DockerfileBaseImage baseImage in step.BaseImages)
         {
-            return buildState.DigestsByReference[baseImage.BuildReference];
+            if (internalParentReferences.Contains(baseImage.Reference))
+            {
+                continue;
+            }
+
+            if (mirrorRegistry.TryGetMirroredReference(
+                canonicalReference: baseImage.Reference,
+                manifestRegistry: manifestRegistry,
+                out string? mirroredReference))
+            {
+                await PrepareExternalMirroredBaseImageAsync(
+                    baseImage: baseImage,
+                    mirroredReference: mirroredReference,
+                    buildState: buildState,
+                    cancellationToken: cancellationToken);
+            }
+        }
+    }
+
+    private async Task<string> PrepareBaseImageAsync(
+        ParentImageReferenceMap parentReferenceMap,
+        string? manifestRegistry,
+        MirrorRegistry? mirrorRegistry,
+        PlatformKey platformKey,
+        DockerfileBaseImage baseImage,
+        BuildRunState buildState,
+        CancellationToken cancellationToken)
+    {
+        if (parentReferenceMap.TryMapCanonicalToTarget(
+            platformKey: platformKey,
+            canonicalReference: baseImage.Reference,
+            out string? stagingReference))
+        {
+            return await PrepareInternalBaseImageAsync(
+                baseImage: baseImage,
+                stagingReference: stagingReference,
+                buildState: buildState,
+                cancellationToken: cancellationToken);
         }
 
-        ImageName destinationImage = ImageName.ParseNormalized(baseImage.BuildReference);
-        string digest = await FetchOrImportDigestAsync(
+        if (mirrorRegistry is not null)
+        {
+            if (mirrorRegistry.TryGetMirroredReference(
+                canonicalReference: baseImage.Reference,
+                manifestRegistry: manifestRegistry,
+                out string? mirroredReference))
+            {
+                return await PrepareExternalMirroredBaseImageAsync(
+                    baseImage: baseImage,
+                    mirroredReference: mirroredReference,
+                    buildState: buildState,
+                    cancellationToken: cancellationToken);
+            }
+        }
+
+        return await PrepareExternalDirectBaseImageAsync(
             baseImage: baseImage,
-            destinationImage: destinationImage,
-            isInternalImage: isInternalImage,
+            buildState: buildState,
+            cancellationToken: cancellationToken);
+    }
+
+    private async Task<string> PrepareInternalBaseImageAsync(
+        DockerfileBaseImage baseImage,
+        string stagingReference,
+        BuildRunState buildState,
+        CancellationToken cancellationToken)
+    {
+        if (buildState.BuiltImagesByCanonicalReference
+            .TryGetValue(baseImage.Reference, out BuiltImage builtParent))
+        {
+            if (!buildState.IsAvailableLocally(reference: baseImage.Reference, platform: baseImage.Platform))
+            {
+                await dockerCli.TagAsync(
+                    sourceReference: builtParent.TargetTag,
+                    targetReference: baseImage.Reference,
+                    cancellationToken: cancellationToken);
+                buildState.RecordLocalAvailability(reference: baseImage.Reference, platform: baseImage.Platform);
+            }
+
+            return builtParent.Digest;
+        }
+
+        ImageName stagingImage = ImageName.ParseNormalized(stagingReference);
+        string? stagingDigest = await GetOrImportStagingParentDigestAsync(
+            canonicalReference: baseImage.Reference,
+            stagingReference: stagingReference,
+            stagingImage: stagingImage,
             buildState: buildState,
             cancellationToken: cancellationToken);
 
-        await PullLocallyIfNeededAsync(
-            destinationImage: destinationImage,
-            buildReference: baseImage.BuildReference,
+        if (stagingDigest is null)
+        {
+            return await PrepareExternalDirectBaseImageAsync(
+                baseImage: baseImage,
+                buildState: buildState,
+                cancellationToken: cancellationToken);
+        }
+
+        await PullAndTagLocallyIfNeededAsync(
+            sourceImage: stagingImage,
+            localTag: baseImage.Reference,
+            digest: stagingDigest,
+            platform: baseImage.Platform,
+            buildState: buildState,
+            cancellationToken: cancellationToken);
+
+        return stagingDigest;
+    }
+
+    private async Task<string?> GetOrImportStagingParentDigestAsync(
+        string canonicalReference,
+        string stagingReference,
+        ImageName stagingImage,
+        BuildRunState buildState,
+        CancellationToken cancellationToken)
+    {
+        if (buildState.DigestsByReference.TryGetValue(stagingReference, out string? cachedDigest))
+        {
+            return cachedDigest;
+        }
+
+        string? existingStagingDigest = await FindDigestAsync(stagingReference, cancellationToken);
+        if (existingStagingDigest is not null)
+        {
+            buildState.DigestsByReference[stagingReference] = existingStagingDigest;
+            return existingStagingDigest;
+        }
+
+        if (!IsConfiguredAcr(stagingImage.Registry))
+        {
+            return null;
+        }
+
+        await ImportBaseImageAsync(
+            sourceReference: canonicalReference,
+            destinationImage: stagingImage,
+            copyReferrers: true,
+            cancellationToken: cancellationToken);
+
+        Descriptor descriptor = await orasService.GetDescriptorAsync(stagingReference, cancellationToken);
+        buildState.DigestsByReference[stagingReference] = descriptor.Digest;
+        return descriptor.Digest;
+    }
+
+    private async Task<string> PrepareExternalMirroredBaseImageAsync(
+        DockerfileBaseImage baseImage,
+        string mirroredReference,
+        BuildRunState buildState,
+        CancellationToken cancellationToken)
+    {
+        ImageName mirroredImage = ImageName.ParseNormalized(mirroredReference);
+
+        if (!buildState.DigestsByReference.TryGetValue(mirroredReference, out string? digest))
+        {
+            if (IsConfiguredAcr(mirroredImage.Registry))
+            {
+                await ImportBaseImageAsync(
+                    sourceReference: baseImage.Reference,
+                    destinationImage: mirroredImage,
+                    copyReferrers: false,
+                    cancellationToken: cancellationToken);
+            }
+
+            Descriptor descriptor = await orasService.GetDescriptorAsync(mirroredReference, cancellationToken);
+            digest = descriptor.Digest;
+            buildState.DigestsByReference[mirroredReference] = digest;
+        }
+
+        await PullAndTagLocallyIfNeededAsync(
+            sourceImage: mirroredImage,
+            localTag: baseImage.Reference,
             digest: digest,
             platform: baseImage.Platform,
             buildState: buildState,
@@ -232,82 +410,73 @@ internal sealed class DockerImageBuilder(
         return digest;
     }
 
-    private async Task<string> FetchOrImportDigestAsync(
+    private async Task<string> PrepareExternalDirectBaseImageAsync(
         DockerfileBaseImage baseImage,
-        ImageName destinationImage,
-        bool isInternalImage,
         BuildRunState buildState,
         CancellationToken cancellationToken)
     {
-        if (buildState.DigestsByReference.TryGetValue(baseImage.BuildReference, out string? cachedDigest))
-        {
-            return cachedDigest;
-        }
+        ImageName canonicalImage = ImageName.ParseNormalized(baseImage.Reference);
 
-        if (!string.IsNullOrEmpty(destinationImage.Digest))
+        if (!buildState.DigestsByReference.TryGetValue(baseImage.Reference, out string? digest))
         {
-            buildState.DigestsByReference[baseImage.BuildReference] = destinationImage.Digest;
-            return destinationImage.Digest;
-        }
-
-        bool isConfiguredAcr =
-            publishConfigOptions.Value.FindRegistryAuthentication(destinationImage.Registry) is not null;
-
-        if (baseImage.IsRedirected && isConfiguredAcr)
-        {
-            // For internal images (from this manifest), only copy from the canonical registry when
-            // not already present in staging (e.g. a cached parent not rebuilt in this run).
-            // For external images, always refresh the mirror from upstream.
-            if (isInternalImage)
+            if (!string.IsNullOrEmpty(canonicalImage.Digest))
             {
-                string? stagedDigest = await FindDigestAsync(baseImage.BuildReference, cancellationToken);
-                if (stagedDigest is not null)
-                {
-                    buildState.DigestsByReference[baseImage.BuildReference] = stagedDigest;
-                    return stagedDigest;
-                }
+                digest = canonicalImage.Digest;
+            }
+            else
+            {
+                Descriptor descriptor = await orasService.GetDescriptorAsync(baseImage.Reference, cancellationToken);
+                digest = descriptor.Digest;
             }
 
-            await ImportBaseImageAsync(
-                sourceReference: baseImage.CanonicalReference,
-                destinationImage: destinationImage,
-                copyReferrers: isInternalImage,
-                cancellationToken: cancellationToken);
+            buildState.DigestsByReference[baseImage.Reference] = digest;
         }
 
-        Descriptor descriptor = await orasService.GetDescriptorAsync(baseImage.BuildReference, cancellationToken);
-        buildState.DigestsByReference[baseImage.BuildReference] = descriptor.Digest;
-        return descriptor.Digest;
+        string? localTag = string.IsNullOrEmpty(canonicalImage.Digest)
+            ? baseImage.Reference
+            : null;
+
+        await PullAndTagLocallyIfNeededAsync(
+            sourceImage: canonicalImage,
+            localTag: localTag,
+            digest: digest,
+            platform: baseImage.Platform,
+            buildState: buildState,
+            cancellationToken: cancellationToken);
+
+        return digest;
     }
 
-    private async Task PullLocallyIfNeededAsync(
-        ImageName destinationImage,
-        string buildReference,
+    private async Task PullAndTagLocallyIfNeededAsync(
+        ImageName sourceImage,
+        string? localTag,
         string digest,
         string platform,
         BuildRunState buildState,
         CancellationToken cancellationToken)
     {
-        if (buildState.IsPulledLocally(reference: buildReference, platform: platform))
+        string pullReference = $"{sourceImage.Registry}/{sourceImage.Repo}@{digest}";
+        string localAvailabilityKey = localTag ?? pullReference;
+
+        if (buildState.IsAvailableLocally(reference: localAvailabilityKey, platform: platform))
         {
             return;
         }
 
-        string pullReference = $"{destinationImage.Registry}/{destinationImage.Repo}@{digest}";
         await dockerCli.PullAsync(
             imageReference: pullReference,
             platform: platform,
             cancellationToken: cancellationToken);
 
-        if (string.IsNullOrEmpty(destinationImage.Digest))
+        if (localTag is not null)
         {
             await dockerCli.TagAsync(
                 sourceReference: pullReference,
-                targetReference: buildReference,
+                targetReference: localTag,
                 cancellationToken: cancellationToken);
         }
 
-        buildState.RecordLocalPull(reference: buildReference, platform: platform);
+        buildState.RecordLocalAvailability(reference: localAvailabilityKey, platform: platform);
     }
 
     private async Task ImportBaseImageAsync(
@@ -316,11 +485,11 @@ internal sealed class DockerImageBuilder(
         bool copyReferrers,
         CancellationToken cancellationToken)
     {
-        ImageName parsedSource = ImageName.ParseNormalized(sourceReference);
+        ImageName sourceImage = ImageName.ParseNormalized(sourceReference);
 
-        string srcTagName = !string.IsNullOrEmpty(parsedSource.Digest)
-            ? $"{parsedSource.Repo}@{parsedSource.Digest}"
-            : $"{parsedSource.Repo}:{parsedSource.Tag}";
+        string srcTagName = !string.IsNullOrEmpty(sourceImage.Digest)
+            ? $"{sourceImage.Repo}@{sourceImage.Digest}"
+            : $"{sourceImage.Repo}:{sourceImage.Tag}";
 
         string destTagName = $"{destinationImage.Repo}:{destinationImage.Tag}";
 
@@ -335,7 +504,16 @@ internal sealed class DockerImageBuilder(
             srcTagName: srcTagName,
             copyReferrers: copyReferrers,
             cancellationToken: cancellationToken,
-            srcRegistryName: parsedSource.Registry);
+            srcRegistryName: sourceImage.Registry);
+    }
+
+    private bool IsConfiguredAcr(string registry)
+    {
+        RegistryAuthentication? registryAuth = publishConfigOptions.Value.FindRegistryAuthentication(registry);
+        return registryAuth is not null
+            && !string.IsNullOrWhiteSpace(registryAuth.Subscription)
+            && !string.IsNullOrWhiteSpace(registryAuth.ResourceGroup)
+            && registryAuth.ServiceConnection is not null;
     }
 
     private async Task<string?> FindDigestAsync(string imageReference, CancellationToken cancellationToken)
@@ -351,31 +529,14 @@ internal sealed class DockerImageBuilder(
         }
     }
 
-    private static HashSet<string> GetInternalDependencyReferences(
-        DependencyGraph dependencyGraph,
-        PlatformKey platformKey)
+    private static string[] GetTargetTags(BuildStep step, RegistryTarget? pushTarget)
     {
-        HashSet<string> references = [];
-        foreach (PlatformKey dependencyKey in dependencyGraph.Dependencies[platformKey])
-        {
-            PlatformEntry parentEntry = dependencyGraph.Platforms[dependencyKey];
-            foreach (ImageReference parentReference in parentEntry.GetPlatformReferences())
-            {
-                references.Add(ImageName.Normalize(parentReference.ToString()));
-            }
-        }
-
-        return references;
-    }
-
-    private static string[] GetTargetTags(BuildStep step, RegistryTarget? registryTarget)
-    {
-        if (registryTarget is null)
+        if (pushTarget is null)
         {
             return step.ImageReferences.Select(reference => reference.ToString()).ToArray();
         }
 
-        RepositoryLocation targetLocation = registryTarget.GetRepositoryLocation(step.Repo);
+        RepositoryLocation targetLocation = pushTarget.GetRepositoryLocation(step.Repo);
         return step.ImageReferences
             .Select(reference => targetLocation.WithTag(reference.Tag))
             .ToArray();
@@ -387,6 +548,8 @@ internal sealed class DockerImageBuilder(
         IReadOnlyList<PlatformKey> orderedPlatformKeys,
         IReadOnlyDictionary<string, string> buildArgOverrides,
         string buildPlatform,
+        string? manifestRegistry,
+        MirrorRegistry? mirrorRegistry,
         bool noCache,
         IReadOnlyList<string> dockerBuildOptions,
         bool isPushEnabled)
@@ -415,25 +578,47 @@ internal sealed class DockerImageBuilder(
             }
 
             string dockerfileContent = File.ReadAllText(dockerfileFilePath);
-            IReadOnlyDictionary<string, string> manifestBuildArgs = platformEntry.ImagePlatform.BuildArgs;
-            Result<DockerfileBaseImage[], string[]> parseResult = DockerfileBaseImageParser.Parse(
+            IReadOnlyDictionary<string, string> effectiveBuildArgs =
+                platformEntry.ImagePlatform.BuildArgs.WithOverrides(buildArgOverrides);
+
+            Result<DockerfileBaseImage[], BaseImageParseError> parseResult = DockerfileBaseImageParser.Parse(
                 dockerfileContent: dockerfileContent,
                 targetPlatform: platformEntry.ImagePlatform.Platform,
-                manifestBuildArgs: manifestBuildArgs,
-                cliBuildArgOverrides: buildArgOverrides,
+                buildArgs: effectiveBuildArgs,
                 buildPlatform: buildPlatform);
 
             switch (parseResult)
             {
-                case string[] parseErrors:
-                    foreach (string parseError in parseErrors)
+                case BaseImageParseError parseError:
+                    foreach (string error in parseError.Errors)
                     {
-                        errors.Add($"Platform '{platformEntry.Key}' ('{dockerfileFilePath}'): {parseError}");
+                        errors.Add($"Platform '{platformEntry.Key}' ('{dockerfileFilePath}'): {error}");
                     }
 
                     break;
 
                 case DockerfileBaseImage[] baseImages:
+                    if (isPushEnabled || mirrorRegistry is not null)
+                    {
+                        ValidateBaseImagePlatforms(
+                            platformKey: platformEntry.Key,
+                            dockerfileFilePath: dockerfileFilePath,
+                            baseImages: baseImages,
+                            errors: errors);
+                    }
+
+                    if (mirrorRegistry is not null)
+                    {
+                        ValidateMirroredBaseImages(
+                            dependencyGraph: dependencyGraph,
+                            platformKey: platformEntry.Key,
+                            dockerfileFilePath: dockerfileFilePath,
+                            baseImages: baseImages,
+                            manifestRegistry: manifestRegistry,
+                            mirrorRegistry: mirrorRegistry,
+                            errors: errors);
+                    }
+
                     buildSteps.Add(new BuildStep(
                         Key: platformEntry.Key,
                         Repo: platformEntry.Repo,
@@ -442,7 +627,7 @@ internal sealed class DockerImageBuilder(
                         BuildContextDirectoryPath: buildContextDirectoryPath,
                         ImageReferences: imageReferences,
                         BaseImages: baseImages,
-                        EffectiveBuildArgs: manifestBuildArgs.WithOverrides(buildArgOverrides),
+                        EffectiveBuildArgs: effectiveBuildArgs,
                         NoCache: noCache,
                         DockerBuildOptions: dockerBuildOptions));
                     break;
@@ -458,5 +643,79 @@ internal sealed class DockerImageBuilder(
         }
 
         return buildSteps;
+    }
+
+    private static void ValidateBaseImagePlatforms(
+        PlatformKey platformKey,
+        string dockerfileFilePath,
+        DockerfileBaseImage[] baseImages,
+        List<string> errors)
+    {
+        IEnumerable<IGrouping<string, DockerfileBaseImage>> groupsByReference =
+            baseImages.GroupBy(baseImage => baseImage.Reference);
+
+        foreach (IGrouping<string, DockerfileBaseImage> group in groupsByReference)
+        {
+            ImageName imageName = ImageName.ParseNormalized(group.Key);
+            if (!string.IsNullOrEmpty(imageName.Digest))
+            {
+                continue;
+            }
+
+            string[] platforms = group
+                .Select(baseImage => baseImage.Platform)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (platforms.Length > 1)
+            {
+                string platformList = string.Join(", ", platforms);
+                errors.Add(
+                    $"Platform '{platformKey}' ('{dockerfileFilePath}'): "
+                    + $"Base image '{group.Key}' is referenced for multiple platforms ({platformList}) "
+                    + "in the same Dockerfile, which is not supported with local tag-based pulls.");
+            }
+        }
+    }
+
+    private static void ValidateMirroredBaseImages(
+        DependencyGraph dependencyGraph,
+        PlatformKey platformKey,
+        string dockerfileFilePath,
+        DockerfileBaseImage[] baseImages,
+        string? manifestRegistry,
+        MirrorRegistry mirrorRegistry,
+        List<string> errors)
+    {
+        HashSet<string> internalParentReferences =
+            ParentImageReferenceMap.GetCanonicalParentReferences(dependencyGraph, platformKey);
+
+        foreach (DockerfileBaseImage baseImage in baseImages)
+        {
+            if (internalParentReferences.Contains(baseImage.Reference))
+            {
+                continue;
+            }
+
+            bool isMirrored = mirrorRegistry.TryGetMirroredReference(
+                canonicalReference: baseImage.Reference,
+                manifestRegistry: manifestRegistry,
+                out _);
+
+            if (!isMirrored)
+            {
+                continue;
+            }
+
+            ImageName canonicalImage = ImageName.ParseNormalized(baseImage.Reference);
+            if (!string.IsNullOrEmpty(canonicalImage.Digest))
+            {
+                errors.Add(
+                    $"Platform '{platformKey}' ('{dockerfileFilePath}'): "
+                    + $"Digest-pinned base image '{baseImage.Reference}' cannot be redirected through "
+                    + $"mirror registry '{mirrorRegistry.Prefix}'. Use a tagged base image reference "
+                    + "or omit --mirror-registry.");
+            }
+        }
     }
 }

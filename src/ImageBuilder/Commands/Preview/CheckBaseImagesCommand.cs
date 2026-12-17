@@ -47,7 +47,8 @@ internal sealed class CheckBaseImagesCommand(
 
     private static readonly Option<string?> MirrorRegistryOption = new("--mirror-registry")
     {
-        Description = "Mirror registry prefix (e.g. 'myacr.azurecr.io/mirror/') to use when checking external base images"
+        Description = "Mirror registry prefix (e.g. 'myacr.azurecr.io/mirror/') to use when checking external base images."
+            + " Assumes the mirror is kept up to date externally."
     };
 
     private enum BaseImageStatus
@@ -81,7 +82,7 @@ internal sealed class CheckBaseImagesCommand(
             selectedPlatformKeys: parseResult.GetValue(KeyOption) ?? [],
             registryOverride: parseResult.GetValue(RegistryOverrideOption),
             repoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
-            mirrorRegistry: parseResult.GetValue(MirrorRegistryOption),
+            mirrorRegistryOption: parseResult.GetValue(MirrorRegistryOption),
             cancellationToken: cancellationToken));
 
         return command;
@@ -92,7 +93,7 @@ internal sealed class CheckBaseImagesCommand(
         PlatformKey[] selectedPlatformKeys,
         string? registryOverride,
         string repoPrefix,
-        string? mirrorRegistry,
+        string? mirrorRegistryOption,
         CancellationToken cancellationToken)
     {
         ManifestFile manifestFile = ManifestSerializer.Load(manifestFilePath);
@@ -103,10 +104,10 @@ internal sealed class CheckBaseImagesCommand(
                 + $" Specify {RegistryOverrideOption.Name} or set 'registry' in the manifest.");
 
         RegistryTarget registryTarget = new(registry: registry, repoPrefix: repoPrefix);
-        string? manifestRegistry = string.IsNullOrWhiteSpace(manifestFile.Manifest.Registry)
+        string? manifestRegistry = RegistryTarget.GetManifestRegistry(manifestFile.Manifest);
+        MirrorRegistry? mirrorRegistry = string.IsNullOrWhiteSpace(mirrorRegistryOption)
             ? null
-            : RegistryTarget.NormalizeRegistry(manifestFile.Manifest.Registry);
-        string? normalizedMirrorPrefix = NormalizeMirrorPrefix(mirrorRegistry);
+            : new MirrorRegistry(mirrorRegistryOption);
 
         PlatformKey[] targetKeys = selectedPlatformKeys.Length > 0
             ? selectedPlatformKeys
@@ -121,7 +122,7 @@ internal sealed class CheckBaseImagesCommand(
             dependencyGraph,
             registryTarget,
             manifestRegistry,
-            normalizedMirrorPrefix,
+            mirrorRegistry,
             concurrencyGate);
 
         Dictionary<PlatformKey, BaseImageCheckResult> checkResults =
@@ -157,24 +158,13 @@ internal sealed class CheckBaseImagesCommand(
             _ => throw new InvalidOperationException($"Unexpected base image check status '{result.Status}'.")
         };
 
-    private static string? NormalizeMirrorPrefix(string? mirrorRegistry)
-    {
-        if (string.IsNullOrWhiteSpace(mirrorRegistry))
-        {
-            return null;
-        }
-
-        string trimmed = mirrorRegistry.Trim().TrimEnd('/');
-        return $"{trimmed}/";
-    }
-
     private sealed class BaseImageChecker(
         IOrasService orasService,
         ImageInfoMetadataService imageInfoMetadataService,
         DependencyGraph dependencyGraph,
         RegistryTarget registryTarget,
         string? manifestRegistry,
-        string? mirrorPrefix,
+        MirrorRegistry? mirrorRegistry,
         SemaphoreSlim concurrencyGate)
     {
         private readonly ParentImageReferenceMap _parentReferenceMap = new(dependencyGraph, registryTarget);
@@ -294,23 +284,20 @@ internal sealed class CheckBaseImagesCommand(
                 return targetReference;
             }
 
-            if (mirrorPrefix is null)
+            if (mirrorRegistry is null)
             {
                 return canonicalReference;
             }
 
-            ImageName parsed = ImageName.ParseNormalized(canonicalReference);
-            if (manifestRegistry is not null
-                && string.Equals(parsed.Registry, manifestRegistry, StringComparison.OrdinalIgnoreCase))
+            if (mirrorRegistry.TryGetMirroredReference(
+                canonicalReference: canonicalReference,
+                manifestRegistry: manifestRegistry,
+                out string? mirroredReference))
             {
-                return canonicalReference;
+                return mirroredReference;
             }
 
-            string mirroredPath = string.Equals(parsed.Registry, DockerHelper.DockerHubRegistry, StringComparison.OrdinalIgnoreCase)
-                ? DockerHelper.TrimRegistry(canonicalReference, parsed.Registry)
-                : canonicalReference;
-
-            return $"{mirrorPrefix}{mirroredPath}";
+            return canonicalReference;
         }
 
         private Task<string?> GetCachedLiveDigestAsync(

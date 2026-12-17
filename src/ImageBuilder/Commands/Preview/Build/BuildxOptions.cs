@@ -17,6 +17,7 @@ internal sealed record BuildxOptions(
     bool Push,
     string? RegistryOverride,
     string RepoPrefix,
+    string? MirrorRegistry,
     string? OutputFilePath,
     IReadOnlyDictionary<string, string> BuildArgs,
     string[] DockerBuildOptions)
@@ -55,6 +56,11 @@ internal sealed record BuildxOptions(
         Description = "Prefix to add to repository names when pushing"
     };
 
+    private static readonly Option<string?> MirrorRegistryOption = new("--mirror-registry")
+    {
+        Description = "Mirror registry prefix (e.g. 'myacr.azurecr.io/mirror/') for mirroring and pulling external base images"
+    };
+
     private static readonly Option<string?> OutputOption = new("--output")
     {
         Description = "Path to write the V2 image artifact details JSON file"
@@ -85,6 +91,7 @@ internal sealed record BuildxOptions(
         PushOption,
         RegistryOverrideOption,
         RepoPrefixOption,
+        MirrorRegistryOption,
         OutputOption,
         BuildArgsOption,
         DockerBuildOption
@@ -99,6 +106,7 @@ internal sealed record BuildxOptions(
             Push: parseResult.GetValue(PushOption),
             RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
             RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
+            MirrorRegistry: parseResult.GetValue(MirrorRegistryOption),
             OutputFilePath: parseResult.GetValue(OutputOption),
             BuildArgs: parseResult.GetValue(BuildArgsOption) ?? [],
             DockerBuildOptions:

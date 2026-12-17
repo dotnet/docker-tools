@@ -9,94 +9,82 @@ using Valleysoft.DockerfileModel.Tokens;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
 
-internal readonly record struct DockerfileBaseImage(
-    string CanonicalReference,
-    string BuildReference,
-    string Platform)
-{
-    public bool IsRedirected => CanonicalReference != BuildReference;
-}
+public readonly record struct DockerfileBaseImage(
+    string Reference,
+    string Platform);
 
-internal static class DockerfileBaseImageParser
+public sealed record BaseImageParseError(string[] Errors);
+
+public static class DockerfileBaseImageParser
 {
-    public static Result<DockerfileBaseImage[], string[]> Parse(
+    public static Result<DockerfileBaseImage[], BaseImageParseError> Parse(
         string dockerfileContent,
         string targetPlatform,
-        IReadOnlyDictionary<string, string> manifestBuildArgs,
-        IReadOnlyDictionary<string, string> cliBuildArgOverrides,
+        IReadOnlyDictionary<string, string> buildArgs,
         string? buildPlatform = null)
     {
         Dockerfile dockerfile = Dockerfile.Parse(dockerfileContent);
 
-        Dictionary<string, string?> canonicalArgs = CreateArgOverrides(
+        Dictionary<string, string?> argOverrides = CreateArgOverrides(
             targetPlatform: targetPlatform,
             buildPlatform: buildPlatform,
-            manifestBuildArgs: manifestBuildArgs,
-            cliBuildArgOverrides: null);
+            buildArgs: buildArgs);
 
-        Dictionary<string, string?> buildArgs = CreateArgOverrides(
+        DockerfileAnalysis analysis = dockerfile.Analyze(argOverrides);
+        List<string> errors = CollectReferenceErrors(analysis);
+
+        Dictionary<string, string?> globalVariables = CreateGlobalVariables(
+            dockerfile: dockerfile,
+            buildArgs: buildArgs,
             targetPlatform: targetPlatform,
-            buildPlatform: buildPlatform,
-            manifestBuildArgs: manifestBuildArgs,
-            cliBuildArgOverrides: cliBuildArgOverrides);
+            buildPlatform: buildPlatform);
 
-        return AnalyzeReferences(dockerfile, buildArgs)
-            .Combine(AnalyzeReferences(dockerfile, canonicalArgs),
-                (buildAnalysis, canonicalAnalysis) => ExtractBaseImages(
-                    dockerfile: dockerfile,
-                    buildAnalysis: buildAnalysis,
-                    canonicalAnalysis: canonicalAnalysis,
-                    buildArgs: buildArgs,
-                    targetPlatform: targetPlatform))
-            .MapError(errors => errors.Distinct().ToArray());
+        DockerfileBaseImage[] baseImages = ExtractBaseImages(
+            dockerfile: dockerfile,
+            analysis: analysis,
+            globalVariables: globalVariables,
+            targetPlatform: targetPlatform,
+            errors: errors);
+
+        return errors.Count > 0
+            ? new BaseImageParseError(errors.Distinct().ToArray())
+            : baseImages;
     }
 
     private static DockerfileBaseImage[] ExtractBaseImages(
         Dockerfile dockerfile,
-        DockerfileAnalysis buildAnalysis,
-        DockerfileAnalysis canonicalAnalysis,
-        Dictionary<string, string?> buildArgs,
-        string targetPlatform)
+        DockerfileAnalysis analysis,
+        Dictionary<string, string?> globalVariables,
+        string targetPlatform,
+        List<string> errors)
     {
-        Dictionary<(Instruction Instruction, Token OperandToken), string> canonicalReferences = [];
-        foreach (DockerfileReference canonicalReference in canonicalAnalysis.ExternalImages)
-        {
-            if (!string.IsNullOrWhiteSpace(canonicalReference.ResolvedValue))
-            {
-                canonicalReferences[(canonicalReference.Instruction, canonicalReference.OperandToken)] =
-                    ImageName.Normalize(canonicalReference.ResolvedValue);
-            }
-        }
-
         List<DockerfileBaseImage> baseImages = [];
-        HashSet<(string BuildReference, string Platform)> seenReferences = [];
+        HashSet<(string Reference, string Platform)> seenReferences = [];
 
-        foreach (DockerfileReference buildReference in buildAnalysis.ExternalImages)
+        foreach (DockerfileReference externalReference in analysis.ExternalImages)
         {
-            if (string.IsNullOrWhiteSpace(buildReference.ResolvedValue))
+            if (string.IsNullOrWhiteSpace(externalReference.ResolvedValue))
             {
                 continue;
             }
 
-            string normalizedBuildReference = ImageName.Normalize(buildReference.ResolvedValue);
-            string normalizedCanonicalReference =
-                canonicalReferences.TryGetValue(
-                    (buildReference.Instruction, buildReference.OperandToken),
-                    out string? canonicalValue)
-                ? canonicalValue
-                : normalizedBuildReference;
-
-            string pullPlatform = GetPullPlatform(
+            string normalizedReference = ImageName.Normalize(externalReference.ResolvedValue);
+            string? pullPlatform = GetPullPlatform(
                 dockerfile: dockerfile,
-                reference: buildReference,
-                buildArgs: buildArgs,
-                defaultPlatform: targetPlatform);
+                reference: externalReference,
+                globalVariables: globalVariables,
+                defaultPlatform: targetPlatform,
+                errors: errors);
 
-            if (seenReferences.Add((normalizedBuildReference, pullPlatform)))
+            if (pullPlatform is null)
+            {
+                continue;
+            }
+
+            if (seenReferences.Add((normalizedReference, pullPlatform)))
             {
                 baseImages.Add(new DockerfileBaseImage(
-                    CanonicalReference: normalizedCanonicalReference,
-                    BuildReference: normalizedBuildReference,
+                    Reference: normalizedReference,
                     Platform: pullPlatform));
             }
         }
@@ -107,8 +95,7 @@ internal static class DockerfileBaseImageParser
     private static Dictionary<string, string?> CreateArgOverrides(
         string targetPlatform,
         string? buildPlatform,
-        IReadOnlyDictionary<string, string> manifestBuildArgs,
-        IReadOnlyDictionary<string, string>? cliBuildArgOverrides)
+        IReadOnlyDictionary<string, string> buildArgs)
     {
         Dictionary<string, string?> overrides = [];
 
@@ -119,17 +106,9 @@ internal static class DockerfileBaseImageParser
             AddPlatformArgs(overrides, prefix: "BUILD", platform: buildPlatform);
         }
 
-        foreach ((string key, string value) in manifestBuildArgs)
+        foreach ((string key, string value) in buildArgs)
         {
             overrides[key] = value;
-        }
-
-        if (cliBuildArgOverrides is not null)
-        {
-            foreach ((string key, string value) in cliBuildArgOverrides)
-            {
-                overrides[key] = value;
-            }
         }
 
         return overrides;
@@ -163,11 +142,8 @@ internal static class DockerfileBaseImageParser
         overrides[$"{prefix}VARIANT"] = platformParts.Length > 2 ? platformParts[2] : string.Empty;
     }
 
-    private static Result<DockerfileAnalysis, string[]> AnalyzeReferences(
-        Dockerfile dockerfile,
-        Dictionary<string, string?> argOverrides)
+    private static List<string> CollectReferenceErrors(DockerfileAnalysis analysis)
     {
-        DockerfileAnalysis analysis = dockerfile.Analyze(argOverrides);
         List<string> errors = [];
 
         foreach (DockerfileReference unresolvedReference in analysis.UnresolvedReferences)
@@ -183,9 +159,7 @@ internal static class DockerfileBaseImageParser
             }
         }
 
-        return errors.Count > 0
-            ? errors.ToArray()
-            : analysis;
+        return errors;
     }
 
     private static string FormatReferenceError(string kind, DockerfileReference reference)
@@ -196,34 +170,139 @@ internal static class DockerfileBaseImageParser
             : $"{kind} base image reference '{reference.OriginalText}': {diagnosticDetails}";
     }
 
-    private static string GetPullPlatform(
+    private static string? GetPullPlatform(
         Dockerfile dockerfile,
         DockerfileReference reference,
-        Dictionary<string, string?> buildArgs,
-        string defaultPlatform)
+        Dictionary<string, string?> globalVariables,
+        string defaultPlatform,
+        List<string> errors)
     {
-        if (reference.Instruction is not FromInstruction fromInstruction
-            || fromInstruction.PlatformToken is null)
+        if (reference.Instruction is not FromInstruction fromInstruction)
         {
             return defaultPlatform;
         }
 
-        Dictionary<string, string?> globalVariables = CreateGlobalVariables(dockerfile, buildArgs);
+        if (fromInstruction.PlatformToken is null)
+        {
+            return defaultPlatform;
+        }
+
+        int initialErrorCount = errors.Count;
+        FindUndefinedPlatformVariables(
+            fromInstruction.PlatformToken,
+            fromInstruction.PlatformToken.ToString(),
+            globalVariables,
+            errors);
+
+        if (errors.Count > initialErrorCount)
+        {
+            return null;
+        }
+
         string? expandedPlatform = fromInstruction.PlatformToken.ResolveVariables(
             dockerfile.EscapeChar,
             globalVariables,
             new ResolutionOptions { RemoveEscapeCharacters = true });
 
-        return string.IsNullOrWhiteSpace(expandedPlatform)
-            ? defaultPlatform
-            : expandedPlatform;
+        if (!IsValidPlatformString(expandedPlatform))
+        {
+            errors.Add(
+                $"Invalid '--platform={fromInstruction.PlatformToken}' value '{expandedPlatform ?? string.Empty}'.");
+            return null;
+        }
+
+        return expandedPlatform;
+    }
+
+    // ResolveVariables replaces undefined variables with empty strings, so verify referenced
+    // variables are defined before expanding FROM --platform.
+    private static void FindUndefinedPlatformVariables(
+        AggregateToken token,
+        string platformText,
+        Dictionary<string, string?> globalVariables,
+        List<string> errors)
+    {
+        foreach (Token childToken in token.Tokens)
+        {
+            if (childToken is VariableRefToken variableRef)
+            {
+                CheckPlatformVariableRef(variableRef, platformText, globalVariables, errors);
+            }
+            else if (childToken is AggregateToken childAggregate)
+            {
+                FindUndefinedPlatformVariables(childAggregate, platformText, globalVariables, errors);
+            }
+        }
+    }
+
+    private static void CheckPlatformVariableRef(
+        VariableRefToken variableRef,
+        string platformText,
+        Dictionary<string, string?> globalVariables,
+        List<string> errors)
+    {
+        bool isDefined = globalVariables.TryGetValue(variableRef.VariableName, out string? value);
+
+        if (string.IsNullOrEmpty(variableRef.Modifier))
+        {
+            if (!isDefined)
+            {
+                errors.Add(
+                    $"Unresolved platform variable '{variableRef.VariableName}' in '--platform={platformText}'.");
+            }
+
+            return;
+        }
+
+        if (variableRef.ModifierValueToken is null)
+        {
+            return;
+        }
+
+        // Only validate variables inside the modifier expression when Docker evaluates that branch:
+        //   ${VAR-default}  / ${VAR:-default} -> evaluated when VAR is unset (or empty for ':-')
+        //   ${VAR+alt}      / ${VAR:+alt}     -> evaluated when VAR is set (and non-empty for ':+')
+        bool isModifierBranchTaken = variableRef.Modifier switch
+        {
+            "-" => !isDefined,
+            ":-" => !isDefined || string.IsNullOrEmpty(value),
+            "+" => isDefined,
+            ":+" => isDefined && !string.IsNullOrEmpty(value),
+            _ => false,
+        };
+
+        if (isModifierBranchTaken)
+        {
+            FindUndefinedPlatformVariables(variableRef.ModifierValueToken, platformText, globalVariables, errors);
+        }
+    }
+
+    private static bool IsValidPlatformString(string? platform)
+    {
+        if (string.IsNullOrWhiteSpace(platform))
+        {
+            return false;
+        }
+
+        string[] segments = platform.Split('/');
+        bool hasValidSegmentCount = segments.Length is >= 1 and <= 3;
+        return hasValidSegmentCount && segments.All(segment => !string.IsNullOrWhiteSpace(segment));
     }
 
     private static Dictionary<string, string?> CreateGlobalVariables(
         Dockerfile dockerfile,
-        Dictionary<string, string?> buildArgs)
+        IReadOnlyDictionary<string, string> buildArgs,
+        string targetPlatform,
+        string? buildPlatform)
     {
         Dictionary<string, string?> variables = [];
+
+        AddPlatformArgs(variables, prefix: "TARGET", platform: targetPlatform);
+
+        if (!string.IsNullOrWhiteSpace(buildPlatform))
+        {
+            AddPlatformArgs(variables, prefix: "BUILD", platform: buildPlatform);
+        }
 
         foreach (DockerfileConstruct construct in dockerfile.Items)
         {
@@ -239,7 +318,16 @@ internal static class DockerfileBaseImageParser
 
             foreach (IKeyValuePair argPair in argInstruction.Args)
             {
-                if (argPair is ArgDeclaration arg && arg.ValueToken is not null)
+                if (argPair is not ArgDeclaration arg)
+                {
+                    continue;
+                }
+
+                if (buildArgs.TryGetValue(arg.Name, out string? overrideValue))
+                {
+                    variables[arg.Name] = overrideValue;
+                }
+                else if (arg.ValueToken is not null)
                 {
                     variables[arg.Name] = arg.ValueToken.ResolveVariables(
                         dockerfile.EscapeChar,
@@ -247,11 +335,6 @@ internal static class DockerfileBaseImageParser
                         new ResolutionOptions { RemoveEscapeCharacters = true });
                 }
             }
-        }
-
-        foreach ((string key, string? value) in buildArgs)
-        {
-            variables[key] = value;
         }
 
         return variables;

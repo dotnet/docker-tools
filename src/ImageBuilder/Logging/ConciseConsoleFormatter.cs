@@ -5,17 +5,19 @@ using System;
 using System.IO;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging.Console;
+using Microsoft.Extensions.Options;
 
 namespace Microsoft.DotNet.ImageBuilder.Logging;
 
 /// <summary>
 /// Formats each console log line as <c>[level] message</c>, without timestamps, categories, event IDs, or scopes.
 /// </summary>
-internal sealed class ConciseConsoleFormatter() : ConsoleFormatter(FormatterName)
+internal sealed class ConciseConsoleFormatter(IOptionsMonitor<ConciseConsoleFormatterOptions> options)
+    : ConsoleFormatter(FormatterName)
 {
     public const string FormatterName = "concise";
 
-    private readonly bool _isColorEnabled = GetIsColorEnabled();
+    private readonly bool _isColorEnabled = options.CurrentValue.IsColorEnabled;
 
     public override void Write<TState>(
         in LogEntry<TState> logEntry,
@@ -93,22 +95,6 @@ internal sealed class ConciseConsoleFormatter() : ConsoleFormatter(FormatterName
         LogLevel.Critical => AnsiColor.BoldRed,
         _ => throw new ArgumentOutOfRangeException(nameof(logLevel), logLevel, null),
     };
-
-    // Mirrors the .NET console color rules: FORCE_COLOR and NO_COLOR override the redirection check.
-    private static bool GetIsColorEnabled()
-    {
-        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("FORCE_COLOR")))
-        {
-            return true;
-        }
-
-        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR")))
-        {
-            return false;
-        }
-
-        return !Console.IsOutputRedirected;
-    }
 
     private readonly record struct LineFormat(string Prefix, string Suffix);
 

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -70,6 +71,7 @@ public sealed class DockerImageBuilder(
         MirrorRegistry? mirrorRegistry = null,
         CancellationToken cancellationToken = default)
     {
+        long startTimestamp = Stopwatch.GetTimestamp();
         string? manifestRegistry = RegistryTarget.GetManifestRegistry(manifestFile.Manifest);
 
         List<BuildStep> buildSteps = CreateBuildSteps(
@@ -91,8 +93,19 @@ public sealed class DockerImageBuilder(
         Dictionary<PlatformKey, ImageManifest> builtManifests = [];
         BuildRunState buildState = new();
 
-        foreach (BuildStep buildStep in buildSteps)
+        logger.LogInformation(
+            "Planned to build {ImageCount} images: {PlatformKeys}",
+            buildSteps.Count,
+            buildSteps.Select(buildStep => buildStep.Key.ToString()).ToArray());
+
+        foreach ((int stepIndex, BuildStep buildStep) in buildSteps.Index())
         {
+            logger.LogInformation(
+                "Building image {ImageNumber}/{ImageCount}: {PlatformKey}",
+                stepIndex + 1,
+                buildSteps.Count,
+                buildStep.Key);
+
             IReadOnlyList<BaseImage> recordedBaseImages = [];
             if (parentReferenceMap is not null)
             {
@@ -146,6 +159,11 @@ public sealed class DockerImageBuilder(
                     Tags = buildStep.ImageReferences.Select(reference => reference.Tag).ToArray()
                 };
         }
+
+        logger.LogInformation(
+            "Finished building {ImageCount} images in {ElapsedSeconds:0.0}s",
+            buildSteps.Count,
+            Stopwatch.GetElapsedTime(startTimestamp).TotalSeconds);
 
         return builtManifests;
     }

@@ -5,6 +5,7 @@ using System;
 using System.Net.Http;
 using System.Threading.RateLimiting;
 using System.Threading.Tasks;
+using Microsoft.DotNet.ImageBuilder.Configuration;
 
 namespace Microsoft.DotNet.ImageBuilder.RateLimiting;
 
@@ -44,7 +45,7 @@ public sealed class AcrReferrerRateLimitingHandler(AcrReferrerRateLimiter rateLi
     {
         bool isAcrRequest =
             request.RequestUri is { Host: string host }
-            && host.EndsWith(".azurecr.io", StringComparison.OrdinalIgnoreCase);
+            && Acr.IsLoginServer(host);
 
         if (!isAcrRequest)
         {

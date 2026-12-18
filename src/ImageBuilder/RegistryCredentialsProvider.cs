@@ -3,19 +3,26 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
 using System.Threading.Tasks;
 using Azure;
 using Azure.Containers.ContainerRegistry;
 using Azure.Core;
+using Azure.Identity;
 using Microsoft.DotNet.ImageBuilder.Configuration;
+using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Microsoft.DotNet.ImageBuilder;
 
 public class RegistryCredentialsProvider(
     IAzureTokenCredentialProvider tokenCredentialProvider,
-    IRegistryResolver registryResolver
+    IRegistryResolver registryResolver,
+    IConfiguration configuration,
+    ILogger<RegistryCredentialsProvider> logger
 ) : IRegistryCredentialsProvider
 {
     // Re-exchange a cached refresh token slightly before it expires so it isn't used past its lifetime.
@@ -27,11 +34,17 @@ public class RegistryCredentialsProvider(
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _refreshTokenLocks =
         new(StringComparer.OrdinalIgnoreCase);
 
+    // Guards the Azure CLI fallback state below so each outcome is determined once and read consistently.
+    private readonly SemaphoreSlim _azureCliLock = new(1, 1);
+    private bool? _isAzureCliAvailable;
+    private readonly HashSet<string> _registriesUsingAnonymousAccess = [with(StringComparer.OrdinalIgnoreCase)];
+
     /// <summary>
     /// Dynamically gets the RegistryCredentials for the specified registry in the following order of preference:
     ///     1. If we have authentication configured (e.g., service connection for ACR), use Azure SDK for authentication.
     ///     2. If we don't have authentication configured, try to read the username/password passed in from the command line.
-    ///     3. Return null if there are no credentials to be found.
+    ///     3. Outside of Azure Pipelines, if the registry is an ACR, try the ambient Azure CLI login.
+    ///     4. Return null if there are no credentials to be found.
     /// </summary>
     /// <param name="registry">The container registry to get credentials for.</param>
     /// <param name="credsHost">Optional host providing CLI credential overrides.</param>
@@ -54,21 +67,96 @@ public class RegistryCredentialsProvider(
                 serviceConnection,
                 cancellationToken);
 
-            // ACR login is an empty GUID as the username with the ACR refresh token as the password.
-            return new RegistryCredentials(Guid.Empty.ToString(), refreshToken.RefreshToken);
+            return CreateRegistryCredentials(refreshToken);
         }
 
         // Fall back to credentials explicitly passed in via command line.
-        return registryInfo.ExplicitCredentials;
+        if (registryInfo.ExplicitCredentials is not null)
+        {
+            return registryInfo.ExplicitCredentials;
+        }
+
+        // Outside of Azure Pipelines, fall back to the ambient Azure CLI login for ACRs that aren't configured,
+        // e.g. for local development. In Azure Pipelines, the publish configuration is the only source of auth.
+        bool canUseAzureCli = Acr.IsLoginServer(registryInfo.EffectiveRegistry) && !configuration.IsAzurePipelines();
+        if (canUseAzureCli)
+        {
+            return await GetAzureCliCredentialsAsync(Acr.Parse(registryInfo.EffectiveRegistry), cancellationToken);
+        }
+
+        return null;
     }
+
+    /// <summary>
+    /// Gets credentials for an ACR from the ambient Azure CLI login. Returns null, so the registry is accessed
+    /// anonymously, if the Azure CLI login can't be used or doesn't grant access to the registry.
+    /// </summary>
+    private async Task<RegistryCredentials?> GetAzureCliCredentialsAsync(Acr acr, CancellationToken cancellationToken)
+    {
+        // A token is only cached after Azure CLI authentication succeeded, so reuse it without taking the lock.
+        if (TryGetFreshRefreshToken(acr, out CachedRefreshToken? cachedRefreshToken))
+        {
+            return CreateRegistryCredentials(cachedRefreshToken);
+        }
+
+        await _azureCliLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (_isAzureCliAvailable is false || _registriesUsingAnonymousAccess.Contains(acr.Server))
+            {
+                return null;
+            }
+
+            CachedRefreshToken refreshToken = await GetRefreshTokenAsync(
+                acr,
+                serviceConnection: null,
+                cancellationToken);
+
+            _isAzureCliAvailable = true;
+            return CreateRegistryCredentials(refreshToken);
+        }
+        catch (AuthenticationFailedException ex)
+        {
+            // The Azure CLI login can't be used at all (not installed, not logged in, or needs interaction).
+            logger.LogDebug(
+                "Azure CLI credentials are unavailable. Accessing unconfigured registries anonymously: {Reason}",
+                ex.Message);
+
+            _isAzureCliAvailable = false;
+            return null;
+        }
+        catch (RequestFailedException ex)
+            when (ex.Status is (int)HttpStatusCode.Unauthorized or (int)HttpStatusCode.Forbidden)
+        {
+            // The Azure CLI login works, but the registry rejected it.
+            logger.LogDebug(
+                "Azure CLI credentials don't grant access to {Registry}. Accessing it anonymously: {Reason}",
+                acr.Server,
+                ex.Message);
+
+            _registriesUsingAnonymousAccess.Add(acr.Server);
+            return null;
+        }
+        finally
+        {
+            _azureCliLock.Release();
+        }
+    }
+
+    // ACR login is an empty GUID as the username with the ACR refresh token as the password.
+    private static RegistryCredentials CreateRegistryCredentials(CachedRefreshToken refreshToken) =>
+        new(Guid.Empty.ToString(), refreshToken.RefreshToken);
+
+    private bool TryGetFreshRefreshToken(Acr acr, [NotNullWhen(true)] out CachedRefreshToken? refreshToken) =>
+        _refreshTokenCache.TryGetValue(acr.Server, out refreshToken)
+        && !refreshToken.ShouldRefresh(DateTimeOffset.UtcNow, RefreshBuffer);
 
     private async Task<CachedRefreshToken> GetRefreshTokenAsync(
         Acr acr,
-        IServiceConnection serviceConnection,
+        IServiceConnection? serviceConnection,
         CancellationToken ct)
     {
-        if (_refreshTokenCache.TryGetValue(acr.Server, out CachedRefreshToken? refreshToken)
-            && !refreshToken.ShouldRefresh(DateTimeOffset.UtcNow, RefreshBuffer))
+        if (TryGetFreshRefreshToken(acr, out CachedRefreshToken? refreshToken))
         {
             return refreshToken;
         }
@@ -78,8 +166,7 @@ public class RegistryCredentialsProvider(
 
         try
         {
-            if (_refreshTokenCache.TryGetValue(acr.Server, out refreshToken)
-                && !refreshToken.ShouldRefresh(DateTimeOffset.UtcNow, RefreshBuffer))
+            if (TryGetFreshRefreshToken(acr, out refreshToken))
             {
                 return refreshToken;
             }
@@ -96,7 +183,7 @@ public class RegistryCredentialsProvider(
 
     private async Task<CachedRefreshToken> ExchangeAadTokenForAcrRefreshTokenAsync(
         Acr acr,
-        IServiceConnection serviceConnection,
+        IServiceConnection? serviceConnection,
         CancellationToken ct)
     {
         // Get AAD/Entra access token
@@ -108,7 +195,7 @@ public class RegistryCredentialsProvider(
         ContainerRegistryClient registryClient = new(acr.RegistryUri, tokenCredential);
         Response<AcrRefreshToken> response = await registryClient.ExchangeAadAccessTokenForAcrRefreshTokenAsync(
             service: acr.Server,
-            tenant: serviceConnection.TenantId,
+            tenant: serviceConnection?.TenantId,
             refreshToken: null,
             accessToken: accessToken.Token,
             ct

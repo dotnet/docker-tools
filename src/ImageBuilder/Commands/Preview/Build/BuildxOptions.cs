@@ -17,6 +17,7 @@ internal sealed record BuildxOptions(
     bool Push,
     string? RegistryOverride,
     string RepoPrefix,
+    string? MirrorRegistry,
     string? OutputFilePath,
     IReadOnlyDictionary<string, string> BuildArgs,
     string[] DockerBuildOptions)
@@ -26,12 +27,9 @@ internal sealed record BuildxOptions(
         Description = "Path to the manifest file"
     };
 
-    public static readonly Option<PlatformKey[]> KeyOption = new("--key")
-    {
-        Description = $"(Repeatable) Platform key(s) to build ({PlatformKey.Format}). Run `list` to see available keys."
-            + $" If omitted, all platforms matching the local container runtime's platform will be built.",
-        CustomParser = ParsePlatformKeys
-    };
+    public static readonly Option<PlatformKey[]> KeyOption = PreviewCliOptions.CreatePlatformKeyOption(
+        $"(Repeatable) Platform key(s) to build ({PlatformKey.Format}). Run `list` to see available keys."
+        + " If omitted, all platforms matching the local container runtime's platform will be built.");
 
     private static readonly Option<bool> IncludeDependenciesOption = new("--include-dependencies")
     {
@@ -56,6 +54,11 @@ internal sealed record BuildxOptions(
     private static readonly Option<string?> RepoPrefixOption = new("--repo-prefix")
     {
         Description = "Prefix to add to repository names when pushing"
+    };
+
+    private static readonly Option<string?> MirrorRegistryOption = new("--mirror-registry")
+    {
+        Description = "Mirror registry prefix (e.g. 'myacr.azurecr.io/mirror/') for mirroring and pulling external base images"
     };
 
     private static readonly Option<string?> OutputOption = new("--output")
@@ -88,6 +91,7 @@ internal sealed record BuildxOptions(
         PushOption,
         RegistryOverrideOption,
         RepoPrefixOption,
+        MirrorRegistryOption,
         OutputOption,
         BuildArgsOption,
         DockerBuildOption
@@ -102,6 +106,7 @@ internal sealed record BuildxOptions(
             Push: parseResult.GetValue(PushOption),
             RegistryOverride: parseResult.GetValue(RegistryOverrideOption),
             RepoPrefix: parseResult.GetValue(RepoPrefixOption) ?? string.Empty,
+            MirrorRegistry: parseResult.GetValue(MirrorRegistryOption),
             OutputFilePath: parseResult.GetValue(OutputOption),
             BuildArgs: parseResult.GetValue(BuildArgsOption) ?? [],
             DockerBuildOptions:
@@ -109,24 +114,4 @@ internal sealed record BuildxOptions(
                 .Where(option => !string.IsNullOrWhiteSpace(option))
                 .SelectMany(CommandLineParser.SplitCommandLine)
                 .ToArray());
-
-    private static PlatformKey[] ParsePlatformKeys(ArgumentResult argumentResult)
-    {
-        List<PlatformKey> keys = [];
-
-        foreach (Token token in argumentResult.Tokens)
-        {
-            if (PlatformKey.TryParse(token.Value, out PlatformKey key))
-            {
-                keys.Add(key);
-            }
-            else
-            {
-                argumentResult.AddError(
-                    $"'{token.Value}' is not a valid platform key (expected '{PlatformKey.Format}').");
-            }
-        }
-
-        return keys.ToArray();
-    }
 }

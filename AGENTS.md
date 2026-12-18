@@ -1,20 +1,21 @@
 # Repository guidance
 
 This repository contains tooling for building and publishing container images.
-The primary tool is ImageBuilder, a .NET CLI app that orchestrates builds from manifest metadata.
+The primary tool is ImageBuilder, a .NET CLI app that orchestrates container image builds.
 
 ## Project map
 
 | Path | Purpose |
 | --- | --- |
-| `src/ImageBuilder/` | ImageBuilder CLI and commands |
+| `src/ImageBuilder/` | The ImageBuilder tool itself |
 | `src/ImageBuilder.Models/` | Manifest and image metadata models |
-| `src/ImageBuilder.Tests/` | MSTest, Moq, and Shouldly tests |
-| `src/ImageBuilder.Updater/` | ImageBuilder infrastructure update PR utility |
+| `src/ImageBuilder.Tests/` | General tests for ImageBuilder + Models + Common |
+| `src/ImageBuilder.Updater/` | Automatically updates ImageBuilder in other consuming repos |
 | `src/Infrastructure/Content/` | Source for shared infrastructure shipped in the next ImageBuilder |
 | `eng/docker-tools/` | Shared infrastructure consumed by this repository |
+| `eng/pipelines/` | This repo's Azure Pipelines definitions |
 
-ImageBuilder commands inherit from `Command<TOptions>` and use System.CommandLine.
+ImageBuilder commands implement `ICommand` and use `System.CommandLine`.
 The manifest schema starts at `src/ImageBuilder.Models/Manifest/Manifest.cs`; generated image
 metadata starts at `src/ImageBuilder/Models/Image/ImageArtifactDetails.cs`.
 
@@ -24,25 +25,21 @@ metadata starts at `src/ImageBuilder/Models/Image/ImageArtifactDetails.cs`.
 - Build, test, and pack on Linux or macOS: `./build.sh`
 - Format code: `.dotnet/dotnet format` (use `.dotnet/dotnet.exe` on Windows)
 - Verify formatting without modifying files: `.dotnet/dotnet format --verify-no-changes`
-- Run ImageBuilder locally after building:
-  `.dotnet/dotnet run --project src/ImageBuilder -- --help` (use `.dotnet/dotnet.exe` on Windows).
+- Run ImageBuilder locally after building: `.dotnet/dotnet run --project src/ImageBuilder -- --help` (use `.dotnet/dotnet.exe` on Windows).
 
 See `src/README.md` for local ImageBuilder container-image build instructions.
 
 ## Repository invariants
 
-- Make shared infrastructure changes in `src/Infrastructure/Content/`; they automatically flow to
-  `eng/docker-tools/` through the ImageBuilder update process.
-- Files under `eng/common/` come from dotnet/arcade and are overwritten by automation. Do not
-  edit them here; make the source change in Arcade.
-- `publishConfig` is the source of truth for registry authentication. Registry service
-  connections belong in `publishConfig.RegistryAuthentication`; non-registry connections
-  remain separate or use `additionalServiceConnections`.
-- ImageBuilder runs in a container. Pass `SYSTEM_ACCESSTOKEN` and `SYSTEM_OIDCREQUESTURI`
-  explicitly into that container for OIDC authentication.
-- Jobs using `AzurePipelinesCredential` must include
-  `reference-service-connections.yml` with only the connections they need. Templates
-  supporting Linux and Windows must pass `dockerClientOS`.
+- Make shared infrastructure changes in `src/Infrastructure/Content/`.
+  They automatically flow to `eng/docker-tools/` through the ImageBuilder update process.
+- Files under `eng/common/` come from [dotnet/arcade](https://github.com/dotnet/arcade).
+  If you edit them here, they will be overwritten by automation.
+- `publishConfig` is the source of truth for registry authentication.
+  Registry service connections belong in `publishConfig.RegistryAuthentication`.
+  Non-registry connections in pipelines may require using `additionalServiceConnections`.
+- Jobs using `AzurePipelinesCredential` must include `reference-service-connections.yml` with only the connections they need.
+  Templates supporting both Linux and Windows should accept and pass through a `dockerClientOS` parameter.
 
 ## Documentation
 

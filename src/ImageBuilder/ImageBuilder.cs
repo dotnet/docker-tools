@@ -1,4 +1,4 @@
-﻿// Licensed to the .NET Foundation under one or more agreements.
+// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
@@ -6,8 +6,10 @@ using Microsoft.DotNet.DockerTools.Common;
 using Microsoft.DotNet.ImageBuilder.Commands;
 using Microsoft.DotNet.ImageBuilder.Commands.Preview;
 using Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
+using Microsoft.DotNet.ImageBuilder.Commands.Preview.Publish;
 using Microsoft.DotNet.ImageBuilder.Commands.Signing;
 using Microsoft.DotNet.ImageBuilder.Configuration;
+using Microsoft.DotNet.ImageBuilder.Logging;
 using Microsoft.DotNet.ImageBuilder.Oras;
 using Microsoft.DotNet.ImageBuilder.RateLimiting;
 using Microsoft.DotNet.ImageBuilder.Services;
@@ -40,15 +42,18 @@ public static class ImageBuilder
             builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
             builder.Logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Warning);
             builder.Logging.AddFilter("Microsoft.Extensions.Hosting", LogLevel.Warning);
+            builder.Logging.AddConciseConsole(builder.Configuration);
         }
-
-        // Keep these options in sync with the updater's logging configuration in src/ImageBuilder.Updater/Program.cs.
-        builder.Logging.AddSimpleConsole(options =>
+        else
         {
-            options.IncludeScopes = true;
-            options.SingleLine = true;
-            options.TimestampFormat = "HH:mm:ss ";
-        });
+            // Keep these options in sync with the updater's logging configuration in src/ImageBuilder.Updater/Program.cs.
+            builder.Logging.AddSimpleConsole(options =>
+            {
+                options.IncludeScopes = true;
+                options.SingleLine = true;
+                options.TimestampFormat = "HH:mm:ss ";
+            });
+        }
 
         // Register abstractions
         builder.Services.AddSingleton<IFileSystem, FileSystem>();
@@ -159,12 +164,15 @@ public static class ImageBuilder
             builder.Services.AddSingleton(Console.Out);
             builder.Services.AddSingleton<IProcessRunner, ProcessRunner>();
             builder.Services.AddSingleton<DockerCli>();
-            builder.Services.AddSingleton<RegistryAuthenticator>();
             builder.Services.AddSingleton<DockerImageBuilder>();
+            builder.Services.AddSingleton<ImageInfoMetadataService>();
+            builder.Services.AddSingleton<ImagePublisher>();
             builder.Services.AddSingleton<ICommand, BuildxCommand>();
+            builder.Services.AddSingleton<ICommand, CheckBaseImagesCommand>();
             builder.Services.AddSingleton<ICommand, GraphCommand>();
             builder.Services.AddSingleton<ICommand, ListCommand>();
             builder.Services.AddSingleton<ICommand, MergeCommand>();
+            builder.Services.AddSingleton<ICommand, PublishCommand>();
             builder.Services.AddSingleton<ICommand, TreeCommand>();
         }
 

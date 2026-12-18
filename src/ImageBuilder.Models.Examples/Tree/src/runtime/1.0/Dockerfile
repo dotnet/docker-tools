@@ -1,2 +1,2 @@
-FROM registry.example.com/example/base:1.0-${TARGETARCH}
+FROM mcr.microsoft.com/example/base:1.0-${TARGETARCH}
 RUN echo "runtime" > /runtime.txt

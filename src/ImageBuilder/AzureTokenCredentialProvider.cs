@@ -5,18 +5,21 @@ using System;
 using System.Collections.Generic;
 using Azure.Core;
 using Azure.Identity;
+using Microsoft.DotNet.ImageBuilder.Configuration;
+using Microsoft.Extensions.Configuration;
 
 namespace Microsoft.DotNet.ImageBuilder;
 
-internal sealed class AzureTokenCredentialProvider : IAzureTokenCredentialProvider
+internal sealed class AzureTokenCredentialProvider(IConfiguration configuration) : IAzureTokenCredentialProvider
 {
     private readonly object _cacheLock = new();
     private readonly Dictionary<string, TokenCredential> _credentialsCache = [];
     private readonly string _systemAccessToken = Environment.GetEnvironmentVariable("SYSTEM_ACCESSTOKEN") ?? "";
 
     /// <summary>
-    /// Get a TokenCredential for the specified service connection. Only works in the context of an Azure Pipeline.
-    /// Ensure that the SYSTEM_ACCESSTOKEN environment variable is set in the pipeline.
+    /// Get a TokenCredential for the specified service connection. Service connections only work in the context of an
+    /// Azure Pipeline, which must set the SYSTEM_ACCESSTOKEN environment variable. Outside of Azure Pipelines,
+    /// the ambient Azure CLI login is used when no service connection is provided.
     /// </summary>
     /// <remarks>
     /// The returned TokenCredential handles token caching and refresh automatically via the Azure SDK.
@@ -61,21 +64,20 @@ internal sealed class AzureTokenCredentialProvider : IAzureTokenCredentialProvid
                         _systemAccessToken);
                 }
 
-#if DEBUG
-                // Fall back to DefaultAzureCredential if no service connection is provided.
-                // This can still be used for local development against non-production resources.
-                credential ??= new DefaultAzureCredential(); // CodeQL [SM05137] Safe for DEBUG builds only, used for local development against non-production resources
-#endif
-
-                if (credential is null)
+                if (credential is not null)
                 {
-                    // Using DefaultAzureCredential is not allowed in production environments.
-                    throw new InvalidOperationException(
-                        "Attempted to get an Azure Pipelines Credential but no service connection was provided."
-                    );
+                    return credential;
                 }
 
-                return credential;
+                // In Azure Pipelines, authentication must come from a service connection, never from ambient state.
+                if (configuration.IsAzurePipelines())
+                {
+                    throw new InvalidOperationException(
+                        "Attempted to get an Azure Pipelines Credential but no service connection was provided.");
+                }
+
+                // Outside of Azure Pipelines, use the ambient Azure CLI login (e.g. `az login` for local development).
+                return new AzureCliCredential();
             });
     }
 }

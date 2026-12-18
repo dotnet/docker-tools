@@ -17,8 +17,10 @@ This doesn't mean DRY or zero duplication - what it does mean is:
 ## Coding style
 
 - Never use the null-forgiving operator.
+- Do not nest ternary expressions.
+- Keep complex expressions out of `if`, `while`, `for` and `foreach` declarations.
+  Consider assigning value to a local variable with a descriptive name instead.
 - Do not overly nest method and constructor calls.
-- Do not use optional method parameters, because this encourages tacking on extra parameters to existing methods instead of re-thinking abstractions.
 - Accept and pass `CancellationToken`s through all async methods.
 
 ## Naming
@@ -56,6 +58,7 @@ Symbol kind | Naming pattern | Use for
 --- | --- | ---
 Method | `Create` | Static factory methods (prefer constructors where possible).
 Method | `.*Async` | All `async` methods or methods returning `Task<>`.
+Method | `Try.*` | Methods that return `bool` for success and hand back their result through an `out` parameter (annotate nullable results with `[NotNullWhen(true)]`).
 Type | `.*Command` | CLI commands.
 
 Special rules for string parameter and variable names:

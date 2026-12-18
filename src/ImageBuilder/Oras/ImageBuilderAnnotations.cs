@@ -15,6 +15,11 @@ public static class ImageBuilderAnnotations
     /// </summary>
     public const string Internal = "vnd.microsoft.dotnet.imagebuilder.internal";
 
+    /// <summary>
+    /// Serialized map of base image references to their resolved digests.
+    /// </summary>
+    public const string BaseImages = "vnd.microsoft.imagebuilder.base-images";
+
     extension(ReferrerInfo referrer)
     {
         /// <summary>

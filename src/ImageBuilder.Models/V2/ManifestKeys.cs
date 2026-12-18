@@ -8,7 +8,28 @@ namespace Microsoft.DotNet.ImageBuilder.Models.V2;
 
 public readonly record struct ImageKey(string Repo, string Image)
 {
+    public const string Format = $"<repo>{KeyPatterns.Separator}<image>";
+
     public override string ToString() => $"{Repo}{KeyPatterns.Separator}{Image}";
+
+    public static bool TryParse([NotNullWhen(true)] string? value, out ImageKey key)
+    {
+        if (value is null)
+        {
+            key = default;
+            return false;
+        }
+
+        string[] parts = value.Split(KeyPatterns.Separator);
+        if (parts.Length != 2 || !parts.All(KeyPatterns.Part.IsMatch))
+        {
+            key = default;
+            return false;
+        }
+
+        key = new ImageKey(parts[0], parts[1]);
+        return true;
+    }
 }
 
 public readonly record struct PlatformKey(string Repo, string Image, string Platform)

@@ -1,2 +1,2 @@
-FROM mcr.microsoft.com/azurelinux/base/core:3.0
+FROM alpine:3.25
 RUN echo "base" > /base.txt

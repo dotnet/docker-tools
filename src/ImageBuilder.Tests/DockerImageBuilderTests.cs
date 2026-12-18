@@ -505,6 +505,10 @@ public sealed class DockerImageBuilderTests
             });
 
         orasServiceMock
+            .Setup(oras => oras.GetReferrersAsync(It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<bool>()))
+            .ReturnsAsync([]);
+
+        orasServiceMock
             .Setup(oras => oras.AttachArtifactAsync(
                 It.IsAny<string>(),
                 It.IsAny<string>(),

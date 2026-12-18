@@ -20,7 +20,10 @@ public sealed record ImageInfo(IReadOnlyList<BaseImage> BaseImages);
 
 public sealed class ImageInfoMetadataService(IOrasService orasService)
 {
-    public Task<string> AttachAsync(
+    /// <summary>
+    /// Attaches image info to an image, unless its latest image info already records the same base images.
+    /// </summary>
+    public async Task AttachAsync(
         string digestReference,
         ImageInfo imageInfo,
         CancellationToken cancellationToken)
@@ -28,12 +31,21 @@ public sealed class ImageInfoMetadataService(IOrasService orasService)
         ArgumentException.ThrowIfNullOrWhiteSpace(digestReference);
         ArgumentNullException.ThrowIfNull(imageInfo);
 
+        ImageInfo? latestImageInfo = await GetLatestAsync(digestReference, cancellationToken);
+        bool hasSameBaseImagesAsLatest = latestImageInfo is not null
+            && latestImageInfo.BaseImages.ToHashSet().SetEquals(imageInfo.BaseImages);
+
+        if (hasSameBaseImagesAsLatest)
+        {
+            return;
+        }
+
         Dictionary<string, string> annotations = new()
         {
             [ImageBuilderAnnotations.BaseImages] = SerializeBaseImages(imageInfo.BaseImages)
         };
 
-        return orasService.AttachArtifactAsync(
+        await orasService.AttachArtifactAsync(
             reference: digestReference,
             artifactType: OciArtifactType.ImageInfo,
             annotations: annotations,

@@ -7,14 +7,11 @@ using System.Collections.Generic;
 using System.CommandLine;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Models;
 using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 using Microsoft.DotNet.ImageBuilder.Oras;
-using OrasProject.Oras.Exceptions;
 using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
@@ -233,25 +230,30 @@ internal sealed class CheckBaseImagesCommand(
                 .GetRepositoryLocation(platformEntry.Repo)
                 .WithTag(platformEntry.ImagePlatform.Tags[0]);
 
-            ImageInfo? imageInfo;
-            try
-            {
-                imageInfo = await imageInfoMetadataService.GetLatestAsync(publishedReference, cancellationToken);
-            }
-            catch (Exception ex) when (IsNotFoundException(ex))
-            {
-                return new BaseImageCheckResult(BaseImageStatus.Stale, "not published");
-            }
-            catch (InvalidDataException ex)
-            {
-                return new BaseImageCheckResult(BaseImageStatus.InvalidMetadata, ex.Message);
-            }
+            ImageInfoLookupResult lookupResult =
+                await imageInfoMetadataService.GetLatestAsync(publishedReference, cancellationToken);
 
-            if (imageInfo is null)
+            return lookupResult switch
             {
-                return new BaseImageCheckResult(BaseImageStatus.Unknown, "missing metadata");
-            }
+                ImageInfo imageInfo =>
+                    await CheckRecordedBaseImagesAsync(platformKey, imageInfo, cancellationToken),
 
+                PublishedImageNotFound =>
+                    new BaseImageCheckResult(BaseImageStatus.Stale, "not published"),
+
+                ImageInfoNotFound =>
+                    new BaseImageCheckResult(BaseImageStatus.Unknown, "missing metadata"),
+
+                InvalidImageInfo invalidImageInfo =>
+                    new BaseImageCheckResult(BaseImageStatus.InvalidMetadata, invalidImageInfo.Reason),
+            };
+        }
+
+        private async Task<BaseImageCheckResult> CheckRecordedBaseImagesAsync(
+            PlatformKey platformKey,
+            ImageInfo imageInfo,
+            CancellationToken cancellationToken)
+        {
             foreach (BaseImage baseImage in imageInfo.BaseImages)
             {
                 string lookupReference = GetLookupReference(platformKey, baseImage.Reference);
@@ -320,13 +322,10 @@ internal sealed class CheckBaseImagesCommand(
                 Descriptor descriptor = await orasService.GetDescriptorAsync(imageReference, cancellationToken);
                 return descriptor.Digest;
             }
-            catch (Exception ex) when (IsNotFoundException(ex))
+            catch (Exception ex) when (ex.IsNotFound)
             {
                 return null;
             }
         }
-
-        private static bool IsNotFoundException(Exception ex) =>
-            ex is NotFoundException or HttpRequestException { StatusCode: HttpStatusCode.NotFound };
     }
 }

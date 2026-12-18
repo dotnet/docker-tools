@@ -6,8 +6,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
 using System.Threading.Tasks;
 using Microsoft.DotNet.ImageBuilder.Configuration;
 using Microsoft.DotNet.ImageBuilder.Models;
@@ -15,7 +13,6 @@ using Microsoft.DotNet.ImageBuilder.Models.V2;
 using Microsoft.DotNet.ImageBuilder.Models.V2.Projections;
 using Microsoft.DotNet.ImageBuilder.Oras;
 using Microsoft.Extensions.Options;
-using OrasProject.Oras.Exceptions;
 using OrasProject.Oras.Oci;
 
 namespace Microsoft.DotNet.ImageBuilder.Commands.Preview.Build;
@@ -193,10 +190,23 @@ public sealed class DockerImageBuilder(
                 new BuiltImage(TargetTag: targetTag, Digest: descriptor.Digest);
         }
 
-        await imageInfoMetadataService.AttachAsync(
-            digestReference: targetLocation.WithDigest(descriptor.Digest),
+        string digestReference = targetLocation.WithDigest(descriptor.Digest);
+        ImageInfoAttachResult attachResult = await imageInfoMetadataService.AttachAsync(
+            digestReference: digestReference,
             imageInfo: new ImageInfo(baseImages),
             cancellationToken: cancellationToken);
+
+        string imageInfoStatus = attachResult switch
+        {
+            ImageInfoAttached => "attached",
+            ImageInfoUpToDate => "already up to date",
+            PublishedImageNotFound => throw new InvalidOperationException(
+                $"Pushed image '{digestReference}' was not found when attaching image info."),
+            InvalidImageInfo invalidImageInfo => throw new InvalidOperationException(
+                $"Existing image info on pushed image '{digestReference}' is invalid: {invalidImageInfo.Reason}"),
+        };
+
+        logger.LogInformation("Image info for {Reference} {ImageInfoStatus}", digestReference, imageInfoStatus);
 
         return new ImageManifest
         {
@@ -541,7 +551,7 @@ public sealed class DockerImageBuilder(
             Descriptor descriptor = await orasService.GetDescriptorAsync(imageReference, cancellationToken);
             return descriptor.Digest;
         }
-        catch (Exception ex) when (ex is NotFoundException or HttpRequestException { StatusCode: HttpStatusCode.NotFound })
+        catch (Exception ex) when (ex.IsNotFound)
         {
             return null;
         }

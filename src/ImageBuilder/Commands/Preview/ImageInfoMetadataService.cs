@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -16,14 +15,102 @@ namespace Microsoft.DotNet.ImageBuilder.Commands.Preview;
 public readonly record struct BaseImage(string Reference, string Digest);
 
 // Schema persisted in the public "application/vnd.microsoft.imagebuilder.image-info.v1" OCI referrer.
-public sealed record ImageInfo(IReadOnlyList<BaseImage> BaseImages);
+public sealed record ImageInfo(IReadOnlyList<BaseImage> BaseImages)
+{
+    /// <summary>
+    /// Returns whether this image info records the same base image references, each with the same digest, as <paramref name="other"/>, regardless of order.
+    /// </summary>
+    public bool IsEquivalentTo(ImageInfo other) => BaseImages.ToHashSet().SetEquals(other.BaseImages);
+
+    /// <summary>
+    /// Serializes the base images to the JSON stored in the image info referrer's annotation.
+    /// </summary>
+    public string Serialize()
+    {
+        SortedDictionary<string, string> digestsByBaseImageReference = [with(StringComparer.Ordinal)];
+        foreach (BaseImage baseImage in BaseImages)
+        {
+            digestsByBaseImageReference[baseImage.Reference] = baseImage.Digest;
+        }
+
+        return JsonSerializer.Serialize(digestsByBaseImageReference);
+    }
+
+    /// <summary>
+    /// Deserializes image info from the JSON stored in an image info referrer's annotation.
+    /// </summary>
+    public static Result<ImageInfo, ImageInfoDeserializationError> Deserialize(string json)
+    {
+        Dictionary<string, string?>? digestsByBaseImageReference;
+        try
+        {
+            digestsByBaseImageReference = JsonSerializer.Deserialize<Dictionary<string, string?>>(json);
+        }
+        catch (JsonException ex)
+        {
+            return new ImageInfoDeserializationError($"Image info is not valid JSON: {ex.Message}");
+        }
+
+        if (digestsByBaseImageReference is null)
+        {
+            return new ImageInfoDeserializationError("Image info is null.");
+        }
+
+        List<BaseImage> baseImages = [];
+        foreach ((string baseImageReference, string? baseImageDigest) in digestsByBaseImageReference)
+        {
+            if (string.IsNullOrWhiteSpace(baseImageReference) || string.IsNullOrWhiteSpace(baseImageDigest))
+            {
+                return new ImageInfoDeserializationError("Image info has an empty base image reference or digest.");
+            }
+
+            baseImages.Add(new BaseImage(Reference: baseImageReference, Digest: baseImageDigest));
+        }
+
+        return new ImageInfo(baseImages);
+    }
+}
+
+public sealed record ImageInfoDeserializationError(string Message);
+
+/// <summary>
+/// The image to look up image info for doesn't exist.
+/// </summary>
+public sealed record PublishedImageNotFound;
+
+/// <summary>
+/// The image exists, but has no image info.
+/// </summary>
+public sealed record ImageInfoNotFound;
+
+/// <summary>
+/// The image's latest image info can't be read.
+/// </summary>
+public sealed record InvalidImageInfo(string Reason);
+
+/// <summary>
+/// The outcome of looking up an image's latest image info.
+/// </summary>
+public readonly union ImageInfoLookupResult(ImageInfo, PublishedImageNotFound, ImageInfoNotFound, InvalidImageInfo);
+
+/// <summary>
+/// New image info was attached to the image as the referrer with <paramref name="ArtifactDigest"/>.
+/// </summary>
+public sealed record ImageInfoAttached(string ArtifactDigest);
+
+/// <summary>
+/// The image's latest image info is equivalent to the new image info, so nothing was attached.
+/// </summary>
+public sealed record ImageInfoUpToDate;
+
+/// <summary>
+/// The outcome of attaching image info to an image.
+/// </summary>
+public readonly union ImageInfoAttachResult(ImageInfoAttached, ImageInfoUpToDate, PublishedImageNotFound, InvalidImageInfo);
 
 public sealed class ImageInfoMetadataService(IOrasService orasService)
 {
-    /// <summary>
-    /// Attaches image info to an image, unless its latest image info already records the same base images.
-    /// </summary>
-    public async Task AttachAsync(
+    public async Task<ImageInfoAttachResult> AttachAsync(
         string digestReference,
         ImageInfo imageInfo,
         CancellationToken cancellationToken)
@@ -31,35 +118,54 @@ public sealed class ImageInfoMetadataService(IOrasService orasService)
         ArgumentException.ThrowIfNullOrWhiteSpace(digestReference);
         ArgumentNullException.ThrowIfNull(imageInfo);
 
-        ImageInfo? latestImageInfo = await GetLatestAsync(digestReference, cancellationToken);
-        bool hasSameBaseImagesAsLatest = latestImageInfo is not null
-            && latestImageInfo.BaseImages.ToHashSet().SetEquals(imageInfo.BaseImages);
+        ImageInfoLookupResult latestLookupResult = await GetLatestAsync(digestReference, cancellationToken);
 
-        if (hasSameBaseImagesAsLatest)
+        return latestLookupResult switch
         {
-            return;
-        }
+            ImageInfo latestImageInfo when latestImageInfo.IsEquivalentTo(imageInfo) => new ImageInfoUpToDate(),
+            // Accept ImageInfo here because the same image can theoretically be rebuilt from a newer base image or
+            // intermediate image but still result in identical image contents. In this case, we have to attach a new
+            // referrer to the image to record the fact that we did build with the new base/intermediate image. This
+            // keeps the image from appearing out of date and triggering further unnecessary rebuilds.
+            ImageInfo or ImageInfoNotFound =>
+                await AttachImageInfoArtifactAsync(digestReference, imageInfo, cancellationToken),
+            PublishedImageNotFound publishedImageNotFound => publishedImageNotFound,
+            InvalidImageInfo invalidImageInfo => invalidImageInfo,
+        };
+    }
 
+    private async Task<ImageInfoAttached> AttachImageInfoArtifactAsync(
+        string digestReference,
+        ImageInfo imageInfo,
+        CancellationToken cancellationToken)
+    {
         Dictionary<string, string> annotations = new()
         {
-            [ImageBuilderAnnotations.BaseImages] = SerializeBaseImages(imageInfo.BaseImages)
+            [ImageBuilderAnnotations.BaseImages] = imageInfo.Serialize()
         };
 
-        await orasService.AttachArtifactAsync(
+        string artifactDigest = await orasService.AttachArtifactAsync(
             reference: digestReference,
             artifactType: OciArtifactType.ImageInfo,
             annotations: annotations,
             cancellationToken: cancellationToken);
+
+        return new ImageInfoAttached(artifactDigest);
     }
 
-    public async Task<ImageInfo?> GetLatestAsync(
-        string reference,
-        CancellationToken cancellationToken)
+    public async Task<ImageInfoLookupResult> GetLatestAsync(string reference, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(reference);
 
-        IReadOnlyList<ReferrerInfo> referrers =
-            await orasService.GetReferrersAsync(reference, cancellationToken, isDryRun: false);
+        IReadOnlyList<ReferrerInfo> referrers;
+        try
+        {
+            referrers = await orasService.GetReferrersAsync(reference, cancellationToken, isDryRun: false);
+        }
+        catch (Exception ex) when (ex.IsNotFound)
+        {
+            return new PublishedImageNotFound();
+        }
 
         ReferrerInfo? latestReferrer = referrers
             .Where(referrer => referrer.ArtifactType == OciArtifactType.ImageInfo && !referrer.IsInternal)
@@ -68,59 +174,21 @@ public sealed class ImageInfoMetadataService(IOrasService orasService)
 
         if (latestReferrer is null)
         {
-            return null;
+            return new ImageInfoNotFound();
         }
 
-        if (latestReferrer.Annotations?.TryGetValue(ImageBuilderAnnotations.BaseImages, out string? json) != true
-            || string.IsNullOrWhiteSpace(json))
+        string? baseImagesJson = latestReferrer.Annotations?.GetValueOrDefault(ImageBuilderAnnotations.BaseImages);
+        if (string.IsNullOrWhiteSpace(baseImagesJson))
         {
-            throw new InvalidDataException(
+            return new InvalidImageInfo(
                 $"Referrer '{latestReferrer.Digest}' on '{reference}' is missing annotation '{ImageBuilderAnnotations.BaseImages}'.");
         }
 
-        Dictionary<string, string?>? rawBaseImages;
-        try
+        return ImageInfo.Deserialize(baseImagesJson) switch
         {
-            rawBaseImages = JsonSerializer.Deserialize<Dictionary<string, string?>>(json);
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidDataException(
-                $"Referrer '{latestReferrer.Digest}' on '{reference}' has invalid JSON in '{ImageBuilderAnnotations.BaseImages}'.",
-                ex);
-        }
-
-        if (rawBaseImages is null)
-        {
-            throw new InvalidDataException(
-                $"Referrer '{latestReferrer.Digest}' on '{reference}' has null '{ImageBuilderAnnotations.BaseImages}' metadata.");
-        }
-
-        List<BaseImage> baseImages = [];
-        foreach ((string baseReference, string? digest) in rawBaseImages)
-        {
-            if (string.IsNullOrWhiteSpace(baseReference) || string.IsNullOrWhiteSpace(digest))
-            {
-                throw new InvalidDataException(
-                    $"Referrer '{latestReferrer.Digest}' on '{reference}' has an empty base image reference or digest in '{ImageBuilderAnnotations.BaseImages}'.");
-            }
-
-            baseImages.Add(new BaseImage(Reference: baseReference, Digest: digest));
-        }
-
-        return new ImageInfo(baseImages);
-    }
-
-    private static string SerializeBaseImages(IReadOnlyList<BaseImage> baseImages)
-    {
-        ArgumentNullException.ThrowIfNull(baseImages);
-
-        SortedDictionary<string, string> sortedBaseImages = [with(StringComparer.Ordinal)];
-        foreach (BaseImage baseImage in baseImages)
-        {
-            sortedBaseImages[baseImage.Reference] = baseImage.Digest;
-        }
-
-        return JsonSerializer.Serialize(sortedBaseImages);
+            ImageInfo imageInfo => imageInfo,
+            ImageInfoDeserializationError error => new InvalidImageInfo(
+                $"Referrer '{latestReferrer.Digest}' on '{reference}' has invalid '{ImageBuilderAnnotations.BaseImages}' metadata: {error.Message}"),
+        };
     }
 }
